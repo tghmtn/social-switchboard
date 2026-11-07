@@ -533,6 +533,19 @@ function MyAlerts({ settings: s, reload }: { settings: Settings; reload: () => P
           hint="With the country code."
         />
       </div>
+      {/* Carriers check this wording; the public /text-alerts page (routes/legal.ts) repeats it word for word. */}
+      <p className="text-[13px] text-muted">
+        By saving your number with Text switched on, you agree to get Social Switchboard team alerts
+        by text at this number. Message frequency varies. Msg &amp; data rates may apply. Reply HELP
+        for help, STOP to opt out.{' '}
+        <a href="/privacy" target="_blank" rel="noreferrer" className="underline">
+          Privacy policy
+        </a>{' '}
+        ·{' '}
+        <a href="/terms" target="_blank" rel="noreferrer" className="underline">
+          Terms
+        </a>
+      </p>
 
       <div className="flex flex-wrap items-center gap-2">
         <button type="submit" className="btn btn-primary" disabled={busy}>

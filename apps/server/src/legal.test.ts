@@ -93,6 +93,24 @@ describe.skipIf(!databaseUrl)('privacy page and data deletion', () => {
     expect(res.body).toContain('Carriers aren’t liable for delayed or undelivered messages.');
   });
 
+  it('shows carriers how team members sign up for text alerts, signed out', async () => {
+    const res = await app.inject({ url: '/text-alerts' });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toContain('text/html');
+    expect(res.body).toContain('Social Switchboard text alerts');
+    expect(res.body).toContain('Most &#60;Likely&#62; Late’s own team');
+    // The consent wording matches the real form (NotificationSettings.tsx) word for word.
+    expect(res.body).toContain(
+      'By saving your number with Text switched on, you agree to get Social Switchboard team alerts by text at this number. Message frequency varies. Msg &amp; data rates may apply. Reply HELP for help, STOP to opt out.',
+    );
+    // Text starts off for every alert, as it does for a new teammate.
+    expect(res.body).not.toMatch(/checked> Text/);
+    expect(res.body).toContain('<input type="checkbox" checked> App');
+    expect(res.body).toContain('https://social.example.test/inbox/');
+    expect(res.body).toContain('Reply STOP to opt out, START to rejoin, or HELP for help.');
+    expect((await app.inject({ url: '/privacy' })).body).toContain('href="/text-alerts"');
+  });
+
   it('deletes the person behind a valid request and reports status', async () => {
     const runtime = { db, channels: defaultChannels() };
     await receive(runtime, { workspaceId, channel: 'instagram', externalId: 'ig-123', text: 'hi' });
