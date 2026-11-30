@@ -3,6 +3,7 @@ import type { Db } from '../db/client';
 import { type InboundStory, instagramAccounts, webhookEvents } from '../db/schema';
 import { handlePage, type PagePayload } from '../facebook/events';
 import { type RuntimeDeps, receive, receiveComment } from '../runtime/runtime';
+import { attachmentsOf, type RawAttachment } from './attachments';
 import { userProfile } from './graph';
 import { newContactProfile, saveAvatar, saveProfile } from './profiles';
 import { decryptOptional } from './settings';
@@ -33,8 +34,8 @@ type Entry = {
       quick_reply?: { payload?: string };
       /** Set when this is a reply to one of the account's stories. */
       reply_to?: { mid?: string; story?: { id?: string; url?: string } };
-      /** A mention in their story comes as a story_mention attachment, with no text. */
-      attachments?: { type?: string; payload?: { url?: string } }[];
+      /** Photos, shared reels, cards. A mention in their story is a story_mention, with no text. */
+      attachments?: RawAttachment[];
     };
     postback?: { title?: string; payload?: string };
     referral?: { ref?: string };
@@ -172,6 +173,7 @@ async function handle(deps: { db: Db; runtime: RuntimeDeps; appSecret: string },
         payload: payloadValue,
         ref,
         story,
+        attachments: attachmentsOf(m.message?.attachments),
       });
       if (profile) {
         if (!known) await saveProfile(deps.db, account.workspaceId, sender, profile);

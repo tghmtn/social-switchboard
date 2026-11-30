@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import type { Db } from '../db/client';
 import { contactIdentities, facebookPages } from '../db/schema';
+import { attachmentsOf, type RawAttachment } from '../instagram/attachments';
 import { decryptOptional } from '../instagram/settings';
 import { personReplied, sentByUs } from '../instagram/takeover';
 import { type RuntimeDeps, receive, receiveComment } from '../runtime/runtime';
@@ -31,6 +32,7 @@ type PageEntry = {
       text?: string;
       is_echo?: boolean;
       quick_reply?: { payload?: string };
+      attachments?: RawAttachment[];
     };
     postback?: { title?: string; payload?: string; referral?: { ref?: string } };
     referral?: { ref?: string };
@@ -116,6 +118,7 @@ export async function handlePage(
         text,
         payload: payloadValue,
         ref,
+        attachments: attachmentsOf(m.message?.attachments),
       });
     }
   }

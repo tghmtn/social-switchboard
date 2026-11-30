@@ -477,9 +477,29 @@ export type InboundContent = {
   comment?: { id: string; mediaId?: string };
   /** A reply to one of our stories, or a mention of us in theirs. */
   story?: InboundStory;
+  /** What they sent besides words: photos, shared reels, cards (instagram/attachments.ts). */
+  attachments?: InboundAttachment[];
 };
 /** Instagram's story link expires after a while, so it may no longer open. */
 export type InboundStory = { kind: 'reply' | 'mention'; id?: string; url?: string };
+/** Instagram's links to photos, videos and files expire after a while too. */
+export type InboundAttachment =
+  | { type: 'image' | 'video' | 'audio' | 'file'; url: string }
+  /** A post, reel, story or link they shared; `kind` is Meta's word for it (ig_reel, ig_post…). */
+  | { type: 'share'; kind: string; url?: string; title?: string }
+  /** Cards with buttons, as another account's automation sends them. */
+  | { type: 'template'; elements: InboundCard[] }
+  /** Something the inbox can't show yet; `kind` is Meta's word for it. */
+  | { type: 'other'; kind: string };
+/** A button with a url opens it; one without (a postback) only answers the sender's bot. */
+export type InboundCard = {
+  title?: string;
+  subtitle?: string;
+  imageUrl?: string;
+  /** Where tapping the card itself goes. */
+  url?: string;
+  buttons: { title: string; url?: string }[];
+};
 /** `payloads` maps each quick reply / flow button id to the opaque payload the channel echoes back. */
 export type OutboundContent = {
   kind: 'out';

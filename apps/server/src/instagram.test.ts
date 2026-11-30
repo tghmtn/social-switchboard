@@ -6,6 +6,7 @@ import { buildApp } from './app';
 import { loadConfig } from './config';
 import { createDb, runMigrations } from './db/client';
 import { contacts, instagramAccounts, messages, webhookEvents } from './db/schema';
+import { attachmentLine, attachmentsOf } from './instagram/attachments';
 import { toInstagramMessages } from './instagram/channel';
 import { isPdfUrl, setHttp } from './instagram/graph';
 import { resumeDue, setEchoGraceMs, TAKEOVER_PAUSE } from './instagram/takeover';
@@ -96,6 +97,147 @@ describe('files on Instagram', () => {
     expect(out).toHaveLength(2);
     expect(out[0]).toMatchObject({ attachment: { payload: { text: text.text } } });
     expect(out[1]).toEqual({ text: `📄 Guide.pdf: ${guide.url}` });
+  });
+});
+
+describe('attachments people send', () => {
+  const cdn = 'https://lookaside.example.test/ig_messaging_cdn/?asset_id=1';
+
+  it('keeps media, shares and cards, and skips story mentions', () => {
+    expect(
+      attachmentsOf([
+        { type: 'image', payload: { url: cdn } },
+        { type: 'video', payload: { url: `${cdn}&v` } },
+        { type: 'audio', payload: { url: `${cdn}&a` } },
+        { type: 'file', payload: { url: `${cdn}&f` } },
+        { type: 'sticker', payload: { url: `${cdn}&s`, sticker_id: 369239263222822 } },
+        {
+          type: 'ig_reel',
+          payload: {
+            url: 'https://www.instagram.com/reel/abc/',
+            title: 'Taco night',
+            reel_video_id: '1',
+          },
+        },
+        { type: 'ig_post', payload: { url: cdn, title: 'New sofa', ig_post_media_id: '2' } },
+        { type: 'story_mention', payload: { url: cdn } },
+        { type: 'ephemeral' },
+      ]),
+    ).toEqual([
+      { type: 'image', url: cdn },
+      { type: 'video', url: `${cdn}&v` },
+      { type: 'audio', url: `${cdn}&a` },
+      { type: 'file', url: `${cdn}&f` },
+      { type: 'image', url: `${cdn}&s` },
+      {
+        type: 'share',
+        kind: 'ig_reel',
+        url: 'https://www.instagram.com/reel/abc/',
+        title: 'Taco night',
+      },
+      { type: 'share', kind: 'ig_post', url: cdn, title: 'New sofa' },
+      { type: 'other', kind: 'ephemeral' },
+    ]);
+  });
+
+  it('reads cards with link and postback buttons, and Messenger’s shared products', () => {
+    expect(
+      attachmentsOf([
+        {
+          type: 'template',
+          payload: {
+            generic: {
+              elements: [
+                {
+                  title: 'Here you go! 🎄',
+                  subtitle: 'Only $4.99',
+                  image_url: 'https://cdn.example.test/elf.jpg',
+                  default_action: { type: 'web_url', url: 'https://shop.example.test' },
+                  buttons: [
+                    {
+                      type: 'open_url',
+                      url: 'https://bot.example.test/r?x=1',
+                      title: 'Get the guide',
+                    },
+                    { type: 'postback', title: 'Yes, send it over!', payload: 'ACT::1' },
+                    { type: 'web_url', url: 'javascript:alert(1)', title: 'Sneaky' },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+        {
+          type: 'template',
+          payload: {
+            product: {
+              elements: [
+                {
+                  id: '1',
+                  image_url: 'https://cdn.example.test/p.jpg',
+                  title: 'Mug',
+                  subtitle: '$40',
+                },
+              ],
+            },
+          },
+        },
+        { type: 'template', payload: { generic: { elements: [] } } },
+      ]),
+    ).toEqual([
+      {
+        type: 'template',
+        elements: [
+          {
+            title: 'Here you go! 🎄',
+            subtitle: 'Only $4.99',
+            imageUrl: 'https://cdn.example.test/elf.jpg',
+            url: 'https://shop.example.test',
+            buttons: [
+              { title: 'Get the guide', url: 'https://bot.example.test/r?x=1' },
+              { title: 'Yes, send it over!' },
+              { title: 'Sneaky' },
+            ],
+          },
+        ],
+      },
+      {
+        type: 'template',
+        elements: [
+          {
+            title: 'Mug',
+            subtitle: '$40',
+            imageUrl: 'https://cdn.example.test/p.jpg',
+            buttons: [],
+          },
+        ],
+      },
+      { type: 'other', kind: 'template' },
+    ]);
+  });
+
+  it('describes each in a line', () => {
+    const lines = attachmentsOf([
+      { type: 'image', payload: { url: cdn } },
+      { type: 'ig_reel', payload: { url: cdn, title: 'Taco night' } },
+      { type: 'share', payload: { url: cdn } },
+      {
+        type: 'template',
+        payload: {
+          generic: {
+            elements: [{ title: 'Want it?', buttons: [{ type: 'postback', title: 'Yes' }] }],
+          },
+        },
+      },
+      { type: 'ephemeral' },
+    ]).map(attachmentLine);
+    expect(lines).toEqual([
+      '📷 Photo',
+      'Shared a reel: Taco night',
+      'Shared a post',
+      'Want it?',
+      '(a photo or attachment)',
+    ]);
   });
 });
 
@@ -882,6 +1024,80 @@ describe.skipIf(!databaseUrl)('Instagram end to end (fake Meta)', () => {
       { kind: 'reply', id: 'story-1', url: 'https://cdn.example.test/story-1' },
       { kind: 'mention', url: 'https://cdn.example.test/theirs' },
     ]);
+  });
+
+  it('keeps the photos and cards people send', async () => {
+    await connect();
+    const dm = (mid: string, message: object) => ({
+      object: 'instagram',
+      entry: [
+        {
+          id: IG_ID,
+          messaging: [
+            { sender: { id: 'fan-igsid' }, recipient: { id: IG_ID }, message: { mid, ...message } },
+          ],
+        },
+      ],
+    });
+    const photo = 'https://lookaside.example.test/ig_messaging_cdn/?asset_id=1&signature=x';
+    await webhook(dm('in-1', { attachments: [{ type: 'image', payload: { url: photo } }] }));
+    await settled();
+    // Another creator's automation answering in DMs, the way ManyChat does: a card with buttons.
+    await webhook(
+      dm('in-2', {
+        attachments: [
+          {
+            type: 'template',
+            payload: {
+              generic: {
+                elements: [
+                  {
+                    title: 'Here you go! 🎄 My Elf on a Shelf guide',
+                    buttons: [
+                      {
+                        type: 'open_url',
+                        url: 'https://bot.example.test/r?act=1',
+                        title: 'Get the Elf guide',
+                      },
+                      { type: 'postback', title: 'Yes, send it over!', payload: 'ACT::1' },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+        ],
+      }),
+    );
+    await settled();
+
+    const stored = await db
+      .select({ content: messages.content })
+      .from(messages)
+      .where(eq(messages.direction, 'in'))
+      .orderBy(messages.seq);
+    expect(stored.map((m) => m.content)).toEqual([
+      { kind: 'in', attachments: [{ type: 'image', url: photo }] },
+      {
+        kind: 'in',
+        attachments: [
+          {
+            type: 'template',
+            elements: [
+              {
+                title: 'Here you go! 🎄 My Elf on a Shelf guide',
+                buttons: [
+                  { title: 'Get the Elf guide', url: 'https://bot.example.test/r?act=1' },
+                  { title: 'Yes, send it over!' },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+    const inbox = await call<{ conversations: { last: { text: string } }[] }>('GET', '/api/inbox');
+    expect(inbox.body.conversations[0]?.last.text).toBe('Here you go! 🎄 My Elf on a Shelf guide');
   });
 
   it('pauses automation when someone replies from the Instagram app', async () => {

@@ -2,7 +2,8 @@ import type { FlowGraph, NodeOf } from '@social-switchboard/flow';
 import { and, asc, eq, gte } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../db/client';
-import { contacts, flowVersions, messages, runs } from '../db/schema';
+import { contacts, flowVersions, type InboundAttachment, messages, runs } from '../db/schema';
+import { attachmentLine } from '../instagram/attachments';
 import type { AiRoute, AiTurn, AiTurnResult } from '../runtime/runtime';
 import { recordUsage, structured, type WorkspaceAi, workspaceAi } from './client';
 
@@ -38,10 +39,13 @@ function line(direction: string, content: unknown) {
   const c = content as {
     text?: string;
     comment?: unknown;
+    attachments?: InboundAttachment[];
     message?: { parts?: { type: string; text?: string; name?: string }[] };
   };
-  if (direction === 'in')
-    return `Them${c.comment ? ' (commenting on a post)' : ''}: ${c.text ?? '(a photo or attachment)'}`;
+  if (direction === 'in') {
+    const said = [c.text, ...(c.attachments ?? []).map(attachmentLine)].filter(Boolean).join(' ');
+    return `Them${c.comment ? ' (commenting on a post)' : ''}: ${said || '(a photo or attachment)'}`;
+  }
   const parts = c.message?.parts ?? [];
   return `You: ${parts.map((p) => (p.type === 'text' ? p.text : p.type === 'file' ? `[file: ${p.name}]` : '[image]')).join(' ')}`;
 }

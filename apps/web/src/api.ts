@@ -272,6 +272,22 @@ type MessagePart =
   | { type: 'file'; url: string; name: string };
 /** A reply to one of your stories, or a mention in theirs. Instagram's link expires after a while. */
 export type InboundStory = { kind: 'reply' | 'mention'; id?: string; url?: string };
+/** What they sent besides words. Instagram's links to photos, videos and files expire too. */
+export type InboundAttachment =
+  | { type: 'image' | 'video' | 'audio' | 'file'; url: string }
+  /** A post, reel, story or link they shared; `kind` is Meta's word for it (ig_reel, ig_post…). */
+  | { type: 'share'; kind: string; url?: string; title?: string }
+  /** Cards with buttons, as another account's automation sends them. */
+  | { type: 'template'; elements: InboundCard[] }
+  | { type: 'other'; kind: string };
+/** A button with a url opens it; one without (a postback) only answers the sender's bot. */
+export type InboundCard = {
+  title?: string;
+  subtitle?: string;
+  imageUrl?: string;
+  url?: string;
+  buttons: { title: string; url?: string }[];
+};
 export type InboxMessageContent =
   | {
       kind: 'in';
@@ -280,6 +296,7 @@ export type InboxMessageContent =
       ref?: string;
       comment?: { id: string; mediaId?: string };
       story?: InboundStory;
+      attachments?: InboundAttachment[];
     }
   | {
       kind: 'out';

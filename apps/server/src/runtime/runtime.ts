@@ -16,6 +16,7 @@ import {
   contacts,
   flows,
   flowVersions,
+  type InboundAttachment,
   type InboundStory,
   linkTaps,
   messages,
@@ -93,6 +94,8 @@ export type Inbound = {
   ref?: string;
   /** A reply to one of our stories, or a mention of us in theirs (Instagram). */
   story?: InboundStory;
+  /** Photos, shared posts, cards and the like that came with (or instead of) words. */
+  attachments?: InboundAttachment[];
   /** Which of our connected accounts this arrived on (e.g. the Instagram account id). */
   accountRef?: string;
 };
@@ -189,6 +192,7 @@ export async function receive(deps: RuntimeDeps, input: Inbound) {
         payload: input.payload,
         ref: input.ref,
         ...(input.story ? { story: input.story } : {}),
+        ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       },
     });
     // A person has taken over this conversation: record the message, but don't automate.

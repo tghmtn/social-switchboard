@@ -12,6 +12,8 @@ import {
   ApiError,
   api,
   avatarUrl,
+  type InboundAttachment,
+  type InboundCard,
   type InboxDetail,
   type InboxList,
   type InboxMessageContent,
@@ -588,6 +590,136 @@ function Linked({ text }: { text: string }) {
   );
 }
 
+const LINK = { target: '_blank', rel: 'noopener noreferrer' } as const;
+
+/** A photo, video or voice message they sent. Instagram's links to these stop working after a while. */
+function Media({ type, url }: { type: 'image' | 'video' | 'audio'; url: string }) {
+  const [gone, setGone] = useState(false);
+  const failed = () => setGone(true);
+  if (gone)
+    return (
+      <p className="text-[13px] text-muted">
+        ({type === 'image' ? 'Photo' : type === 'video' ? 'Video' : 'Voice message'} no longer
+        available)
+      </p>
+    );
+  if (type === 'image')
+    return (
+      <a href={url} {...LINK} aria-label="Open the photo" className="justify-self-start">
+        <img
+          src={url}
+          alt=""
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          className="max-h-72 max-w-full"
+          onError={failed}
+        />
+      </a>
+    );
+  return type === 'video' ? (
+    // biome-ignore lint/a11y/useMediaCaption: what people send comes without captions
+    <video src={url} controls preload="metadata" className="max-h-72 max-w-full" onError={failed} />
+  ) : (
+    // biome-ignore lint/a11y/useMediaCaption: what people send comes without captions
+    <audio src={url} controls preload="metadata" className="max-w-full" onError={failed} />
+  );
+}
+
+/** A card from another account's automation. Link buttons open; postbacks only answered its bot. */
+function Card({ card }: { card: InboundCard }) {
+  return (
+    <div className="grid gap-2">
+      {card.imageUrl && <Media type="image" url={card.imageUrl} />}
+      {card.title && (
+        <p className="whitespace-pre-wrap break-words">
+          {card.url ? (
+            <a href={card.url} {...LINK}>
+              {card.title}
+            </a>
+          ) : (
+            <Linked text={card.title} />
+          )}
+        </p>
+      )}
+      {card.subtitle && (
+        <p className="whitespace-pre-wrap break-words text-[13px] text-muted">
+          <Linked text={card.subtitle} />
+        </p>
+      )}
+      {card.buttons.length > 0 && (
+        <span className="flex flex-wrap gap-1.5">
+          {card.buttons.map((b, i) =>
+            b.url ? (
+              // biome-ignore lint/suspicious/noArrayIndexKey: buttons have no ids and never reorder
+              <a key={i} href={b.url} {...LINK} className="chip" title={b.url}>
+                {b.title} ↗
+              </a>
+            ) : (
+              // biome-ignore lint/suspicious/noArrayIndexKey: buttons have no ids and never reorder
+              <span key={i} className="chip">
+                {b.title}
+              </span>
+            ),
+          )}
+        </span>
+      )}
+    </div>
+  );
+}
+
+const SHARED: Record<string, string> = {
+  ig_reel: 'Shared a reel',
+  reel: 'Shared a reel',
+  ig_story: 'Shared a story',
+  story: 'Shared a story',
+  fallback: 'Shared a link',
+};
+
+/** Something they sent besides words. Returns nothing for kinds the inbox can't show yet. */
+function Attachment({ a }: { a: InboundAttachment }) {
+  switch (a.type) {
+    case 'image':
+    case 'video':
+    case 'audio':
+      return <Media type={a.type} url={a.url} />;
+    case 'file':
+      return (
+        <a href={a.url} {...LINK}>
+          📄 File
+        </a>
+      );
+    case 'share': {
+      const label = SHARED[a.kind] ?? 'Shared a post';
+      const body = (
+        <>
+          <span className="text-[12px] font-bold text-muted">
+            {label}
+            {a.url && ' ↗'}
+          </span>
+          {a.title && <span className="line-clamp-3 whitespace-pre-wrap">{a.title}</span>}
+        </>
+      );
+      const box = 'grid gap-0.5 border-l-4 border-line pl-2 text-[14px]';
+      return a.url ? (
+        <a href={a.url} {...LINK} className={`${box} text-ink no-underline`}>
+          {body}
+        </a>
+      ) : (
+        <div className={box}>{body}</div>
+      );
+    }
+    case 'template':
+      return a.elements.map((card, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: cards have no ids and never reorder
+        <div key={i} className={i ? 'border-t-2 border-line pt-2' : ''}>
+          <Card card={card} />
+        </div>
+      ));
+    default:
+      return null;
+  }
+}
+
 function Bubble({ m }: { m: InboxDetail['messages'][number] }) {
   const mine = m.direction === 'out';
   const c: InboxMessageContent = m.content;
@@ -626,17 +758,25 @@ function Bubble({ m }: { m: InboxDetail['messages'][number] }) {
           </a>
         )}
         {c.kind === 'in' ? (
-          (c.text !== undefined || c.story?.kind !== 'mention') && (
-            <p className="whitespace-pre-wrap break-words">
-              {c.text !== undefined ? (
-                <Linked text={c.text} />
-              ) : c.ref ? (
-                `Opened a link (ref=${c.ref})`
-              ) : (
-                '(a photo or attachment)'
-              )}
-            </p>
-          )
+          <>
+            {c.attachments?.map((a, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: attachments have no ids and never reorder
+              <Attachment key={i} a={a} />
+            ))}
+            {(c.text !== undefined ||
+              c.attachments?.some((a) => a.type === 'other') ||
+              (!c.attachments?.length && c.story?.kind !== 'mention')) && (
+              <p className="whitespace-pre-wrap break-words">
+                {c.text !== undefined ? (
+                  <Linked text={c.text} />
+                ) : c.ref ? (
+                  `Opened a link (ref=${c.ref})`
+                ) : (
+                  '(a photo or attachment)'
+                )}
+              </p>
+            )}
+          </>
         ) : (
           <>
             {c.message.parts.map((p, i) =>

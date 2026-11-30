@@ -9,11 +9,13 @@ import {
   contactIdentities,
   contacts,
   conversationReads,
+  type InboundAttachment,
   messages,
   users,
   workspaceMembers,
   workspaces,
 } from '../db/schema';
+import { attachmentLine } from '../instagram/attachments';
 import { loadSnapshot, lockContact, pauseForPerson, recordEvent } from '../runtime/contacts';
 import { deliver } from '../runtime/runtime';
 import { notFound, requireWorkspace, who } from './guard';
@@ -60,15 +62,17 @@ function preview(content: unknown): string {
     ref?: string;
     comment?: unknown;
     story?: { kind?: string };
+    attachments?: InboundAttachment[];
     message?: { parts?: { type: string; text?: string; name?: string }[] };
     publicReplyTo?: string;
   };
   if (c.kind === 'in') {
+    const attached = c.attachments?.[0] && attachmentLine(c.attachments[0]);
     if (c.comment) return `Commented: ${c.text ?? ''}`;
     if (c.story?.kind === 'mention') return 'Mentioned you in their story';
     if (c.story?.kind === 'reply')
-      return `Replied to your story: ${c.text ?? '(a photo or sticker)'}`;
-    return c.text ?? (c.ref ? `Opened a link (${c.ref})` : '(a photo or attachment)');
+      return `Replied to your story: ${c.text ?? attached ?? '(a photo or sticker)'}`;
+    return c.text ?? attached ?? (c.ref ? `Opened a link (${c.ref})` : '(a photo or attachment)');
   }
   const parts = c.message?.parts ?? [];
   const text = parts.find((p) => p.type === 'text')?.text;
