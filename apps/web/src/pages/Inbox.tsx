@@ -48,6 +48,17 @@ const CHANNELS = [
 ];
 const CHANNEL_ICONS = { instagram: InstagramLogo, facebook: FacebookLogo, webchat: ChatCircleDots };
 
+/** Which of your accounts a conversation is with, shown once you have more than one. */
+function AccountChip({ name, channel }: { name: string; channel?: string | null }) {
+  const icon = CHANNEL_ICONS[channel as keyof typeof CHANNEL_ICONS] ?? InstagramLogo;
+  return (
+    <span className="chip label-chip gap-1 px-1.5 py-0" title={`With your account ${name}`}>
+      <Icon icon={icon} size={12} />
+      {name}
+    </span>
+  );
+}
+
 /** Calls reload every `ms` while the page is visible. */
 function usePolling(reload: () => unknown, ms: number) {
   useEffect(() => {
@@ -71,19 +82,22 @@ export function Inbox() {
   const view = (params.get('view') as InboxView | null) ?? 'open';
   const tag = params.get('tag') ?? '';
   const channel = params.get('channel') ?? '';
+  const account = params.get('account') ?? '';
   const [search, setSearch] = useState('');
-  const [filtering, setFiltering] = useState(Boolean(tag || channel));
+  const [filtering, setFiltering] = useState(Boolean(tag || channel || account));
   const query = new URLSearchParams({
     view,
     ...(tag && { tag }),
     ...(channel && { channel }),
+    ...(account && { account }),
     ...(search.trim() && { q: search.trim() }),
   });
   const list = useApi<InboxList>(`/inbox?${query}`);
   usePolling(list.reload, 5000);
   const tags = useApi<{ tags: Tag[] }>('/tags');
-  const filters = (tag ? 1 : 0) + (channel ? 1 : 0);
-  /** Sets one of view, tag and channel in the address, keeping the others. */
+  const accounts = list.data?.accounts ?? [];
+  const filters = (tag ? 1 : 0) + (channel ? 1 : 0) + (account ? 1 : 0);
+  /** Sets one of view, tag, channel and account in the address, keeping the others. */
   const setParam = (key: string, value: string, fallback = '') => {
     const next = new URLSearchParams(params);
     if (value && value !== fallback) next.set(key, value);
@@ -137,8 +151,12 @@ export function Inbox() {
               type="button"
               className={`btn shrink-0 gap-1 px-3 ${filters ? 'bg-surface-2 shadow-hard' : ''}`}
               aria-expanded={filtering}
-              aria-label="Filter by tag or channel"
-              title="Filter by tag or channel"
+              aria-label={
+                accounts.length ? 'Filter by tag, channel or account' : 'Filter by tag or channel'
+              }
+              title={
+                accounts.length ? 'Filter by tag, channel or account' : 'Filter by tag or channel'
+              }
               onClick={() => setFiltering((f) => !f)}
             >
               <Icon icon={Funnel} size={20} />
@@ -173,6 +191,21 @@ export function Inbox() {
                   </option>
                 ))}
               </select>
+              {(accounts.length > 0 || account) && (
+                <select
+                  className="input col-span-2"
+                  aria-label="Account"
+                  value={account}
+                  onChange={(e) => setParam('account', e.target.value)}
+                >
+                  <option value="">All accounts</option>
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           )}
           <NotifyBanner />
@@ -219,6 +252,7 @@ export function Inbox() {
                       {c.last.text}
                     </span>
                     <span className="flex flex-wrap gap-1.5">
+                      {c.account && <AccountChip name={c.account} channel={c.channel} />}
                       {c.unread > 0 && (
                         <span className="chip chip-lime px-1.5 py-0">{c.unread} new</span>
                       )}
@@ -340,6 +374,7 @@ function Conversation({ id, onChange }: { id: string; onChange: () => void }) {
                 {via?.username ? `@${via.username}` : channelName}
                 {ig?.followsUs ? ' · follows you' : ''}
               </span>
+              {via?.account && <AccountChip name={via.account} channel={via.channel} />}
             </p>
           </div>
           <div className="hidden items-center gap-2 sm:flex">
@@ -409,6 +444,7 @@ function Conversation({ id, onChange }: { id: string; onChange: () => void }) {
       <Composer
         id={id}
         channel={channelName}
+        account={via?.account ?? null}
         contact={c}
         windowEndsAt={data.replyWindowEndsAt}
         alwaysOpen={data.alwaysOpen}
@@ -846,6 +882,7 @@ function Bubble({ m }: { m: InboxDetail['messages'][number] }) {
 function Composer({
   id,
   channel,
+  account,
   contact,
   windowEndsAt,
   alwaysOpen,
@@ -854,6 +891,8 @@ function Composer({
   id: string;
   /** Instagram, Facebook or Web chat, for the reply-window notes. */
   channel: string;
+  /** The account a reply goes out from, when there's more than one. */
+  account: string | null;
   contact: InboxDetail['contact'];
   windowEndsAt: string | null;
   /** Web chat: no reply window. */
@@ -999,7 +1038,13 @@ function Composer({
           className={`input max-h-40 min-h-[44px] min-w-0 flex-1 resize-none ${mode === 'note' ? 'border-dashed' : ''}`}
           rows={1}
           aria-label={mode === 'reply' ? 'Reply' : 'Note to your team'}
-          placeholder={mode === 'reply' ? 'Write a reply…' : 'Only your team sees notes.'}
+          placeholder={
+            mode === 'note'
+              ? 'Only your team sees notes.'
+              : account
+                ? `Reply as ${account}…`
+                : 'Write a reply…'
+          }
           value={text}
           disabled={!canSend}
           onChange={(e) => {

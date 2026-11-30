@@ -249,6 +249,8 @@ export type InboxConversation = {
   email: string | null;
   username: string | null;
   channel: string | null;
+  /** The account of ours they talk to (an Instagram username, a Page's name), when there's more than one. */
+  account: string | null;
   avatarVersion: number | null;
   status: 'open' | 'closed';
   assignedUserId: string | null;
@@ -265,6 +267,8 @@ export type InboxView = 'open' | 'unread' | 'mine' | 'attention' | 'snoozed' | '
 export type InboxList = {
   conversations: InboxConversation[];
   counts: Record<InboxView, number>;
+  /** The connected accounts, for filtering: empty unless there's more than one. */
+  accounts: { id: string; channel: string; name: string }[];
 };
 type MessagePart =
   | { type: 'text'; text: string }
@@ -326,7 +330,13 @@ export type InboxDetail = {
     /** Their fields by key, for a saved reply's {{variables}}. */
     fields: Record<string, string | number | boolean | null>;
   };
-  identities: { channel: string; username: string | null; followsUs: boolean | null }[];
+  identities: {
+    channel: string;
+    username: string | null;
+    followsUs: boolean | null;
+    /** The account of ours they talk to, when there's more than one. */
+    account: string | null;
+  }[];
   /** Instagram replies are allowed until then (24 hours after their last DM). */
   replyWindowEndsAt: string | null;
   /** Web chat: replies go any time (no 24-hour window). */

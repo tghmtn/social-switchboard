@@ -9,7 +9,9 @@ import {
   contactIdentities,
   contacts,
   conversationReads,
+  facebookPages,
   type InboundAttachment,
+  instagramAccounts,
   messages,
   users,
   workspaceMembers,
@@ -38,6 +40,7 @@ type Row = {
   email: string | null;
   username: string | null;
   channel: string | null;
+  account_ref: string | null;
   avatar_version: string | null;
   conversation_status: 'open' | 'closed';
   assigned_user_id: string | null;
@@ -88,6 +91,38 @@ export const inboxRoutes =
   async (app) => {
     app.addHook('preHandler', requireWorkspace);
 
+    /** The workspace's connected accounts by the id their conversations carry (account_ref). */
+    const accountsOf = async (workspaceId: string) => {
+      const [instagram, facebook] = await Promise.all([
+        db
+          .select({ id: instagramAccounts.igUserId, name: instagramAccounts.username })
+          .from(instagramAccounts)
+          .where(eq(instagramAccounts.workspaceId, workspaceId)),
+        db
+          .select({ id: facebookPages.pageId, name: facebookPages.name })
+          .from(facebookPages)
+          .where(eq(facebookPages.workspaceId, workspaceId)),
+      ]);
+      return [
+        ...instagram.map((a) => ({ id: a.id, channel: 'instagram', name: a.name ?? 'Instagram' })),
+        ...facebook.map((p) => ({
+          id: p.id,
+          channel: 'facebook',
+          name: p.name ?? 'Facebook Page',
+        })),
+      ];
+    };
+    /** Which account a conversation is with, named only once there's more than one to tell apart. */
+    const namer = async (workspaceId: string) => {
+      const accounts = await accountsOf(workspaceId);
+      const names = new Map(accounts.map((a) => [a.id, a.name]));
+      return {
+        accounts,
+        name: (ref: string | null) =>
+          accounts.length > 1 && ref ? (names.get(ref) ?? null) : null,
+      };
+    };
+
     /**
      * The latest real-channel message per contact, with unread counts for this teammate. Snoozed
      * means hidden until a time that hasn't come; once it has, the conversation sorts as if it
@@ -104,6 +139,8 @@ export const inboxRoutes =
           where ci.contact_id = c.id and ci.username is not null limit 1) as username,
         (select ci.channel from contact_identities ci
           where ci.contact_id = c.id and ci.channel <> 'simulator' limit 1) as channel,
+        (select ci.account_ref from contact_identities ci
+          where ci.contact_id = c.id and ci.channel <> 'simulator' limit 1) as account_ref,
         (select floor(extract(epoch from ca.updated_at))::bigint from contact_avatars ca
           where ca.contact_id = c.id) as avatar_version,
         lm.seq as last_seq, lm.direction as last_direction, lm.status as last_status,
@@ -150,19 +187,22 @@ export const inboxRoutes =
           /** A tag's id: only contacts with it. */
           tag: z.uuid().optional(),
           channel: z.enum(['instagram', 'facebook']).optional(),
+          /** A connected account's id (an Instagram account's or a Page's): only its conversations. */
+          account: z.string().trim().min(1).max(100).optional(),
           limit: z.coerce.number().int().min(1).max(200).default(60),
         })
         .parse(req.query);
       const base = conversations(workspace.id, user.id);
+      const accounts = await namer(workspace.id);
       const like = q.q ? `%${q.q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%` : undefined;
       const search = like
         ? sql`(coalesce(first_name, '') || ' ' || coalesce(last_name, '') || ' ' ||
             coalesce(username, '') || ' ' || coalesce(email, '')) ilike ${like}`
         : sql`true`;
-      // A label or channel narrows the counts too, so the tabs say what's in that slice.
+      // A label, channel or account narrows the counts too, so the tabs say what's in that slice.
       const slice = sql`${q.tag ? sql`${q.tag}::uuid = any(tag_ids)` : sql`true`} and ${
         q.channel ? sql`channel = ${q.channel}` : sql`true`
-      }`;
+      } and ${q.account ? sql`account_ref = ${q.account}` : sql`true`}`;
       const [rows, counts] = await Promise.all([
         db.execute<Row>(sql`select * from (${base}) conv
           where ${viewFilter(q.view, user.id)} and ${slice} and ${search}
@@ -185,6 +225,8 @@ export const inboxRoutes =
           email: r.email,
           username: r.username,
           channel: r.channel,
+          /** The account of ours they talk to, when there's more than one. */
+          account: accounts.name(r.account_ref),
           avatarVersion: r.avatar_version === null ? null : Number(r.avatar_version),
           status: r.conversation_status,
           assignedUserId: r.assigned_user_id,
@@ -204,6 +246,8 @@ export const inboxRoutes =
           unread: r.unread,
         })),
         counts: counts.rows[0],
+        /** For filtering by account: only when there's more than one. */
+        accounts: accounts.accounts.length > 1 ? accounts.accounts : [],
       };
     });
 
@@ -229,12 +273,13 @@ export const inboxRoutes =
       const { workspace } = who(req);
       const { id } = z.object({ id: z.uuid() }).parse(req.params);
       const c = await contactIn(workspace.id, id);
-      const [identities, rows, notes, team, avatar, snapshot] = await Promise.all([
+      const [found, rows, notes, team, avatar, snapshot, accounts] = await Promise.all([
         db
           .select({
             channel: contactIdentities.channel,
             username: contactIdentities.username,
             followsUs: contactIdentities.followsUs,
+            accountRef: contactIdentities.accountRef,
           })
           .from(contactIdentities)
           .where(
@@ -267,7 +312,13 @@ export const inboxRoutes =
         }>(sql`select floor(extract(epoch from updated_at))::bigint as v
           from contact_avatars where contact_id = ${id}`),
         db.transaction((tx) => loadSnapshot(tx, id, 'inbox')),
+        namer(workspace.id),
       ]);
+      // Which of our accounts each identity talks to, by name (when there's more than one).
+      const identities = found.map(({ accountRef, ...i }) => ({
+        ...i,
+        account: accounts.name(accountRef),
+      }));
       const names = new Map(
         team.map((u) => [u.id, [u.firstName, u.lastName].filter(Boolean).join(' ') || u.email]),
       );

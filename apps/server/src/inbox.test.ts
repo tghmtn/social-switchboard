@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from './app';
 import { loadConfig } from './config';
 import { createDb, runMigrations } from './db/client';
+import * as schema from './db/schema';
 import { type Notice, notifier } from './notify';
 import { defaultChannels } from './runtime/channels';
 import { receive } from './runtime/runtime';
@@ -152,6 +153,48 @@ describe.skipIf(!databaseUrl)('inbox basics', () => {
     expect(both.body.conversations.map((c) => c.contactId)).toEqual([fb]);
     expect(both.body.counts.all).toBe(1);
     expect((await call(owner, 'GET', '/api/inbox?channel=tiktok')).status).toBe(400);
+  });
+
+  it('names the account each conversation is with, once there is more than one', async () => {
+    const account = (igUserId: string, username: string) =>
+      db.insert(schema.instagramAccounts).values({
+        workspaceId,
+        igUserId,
+        username,
+        accessTokenEnc: 'not-a-real-token',
+      });
+    const to = (externalId: string, accountRef: string) =>
+      receive(
+        { db, channels: defaultChannels() },
+        { workspaceId, channel: 'instagram', externalId, text: 'Hi!', accountRef },
+      );
+    type Named = {
+      conversations: { contactId: string; account: string | null }[];
+      counts: Record<string, number>;
+      accounts: { id: string; channel: string; name: string }[];
+    };
+    type Detail = { identities: { account: string | null }[] };
+
+    await account('ig-shop-1', 'mug_shop');
+    const { contactId: first } = await to('fan-1', 'ig-shop-1');
+    // One account: nothing to tell apart, so no names and no account filter.
+    const alone = await call<Named>(owner, 'GET', '/api/inbox');
+    expect(alone.body.conversations[0]?.account).toBeNull();
+    expect(alone.body.accounts).toEqual([]);
+
+    await account('ig-shop-2', 'bowl_shop');
+    const { contactId: second } = await to('fan-2', 'ig-shop-2');
+    const both = await call<Named>(owner, 'GET', '/api/inbox');
+    const named = Object.fromEntries(both.body.conversations.map((c) => [c.contactId, c.account]));
+    expect(named).toEqual({ [first]: 'mug_shop', [second]: 'bowl_shop' });
+    expect(both.body.accounts.map((a) => a.name).sort()).toEqual(['bowl_shop', 'mug_shop']);
+
+    const one = await call<Named>(owner, 'GET', '/api/inbox?account=ig-shop-2');
+    expect(one.body.conversations.map((c) => c.contactId)).toEqual([second]);
+    expect(one.body.counts.all).toBe(1);
+
+    const detail = await call<Detail>(owner, 'GET', `/api/inbox/${second}`);
+    expect(detail.body.identities[0]?.account).toBe('bowl_shop');
   });
 
   it('snoozes a conversation until a time, or until they write', async () => {
