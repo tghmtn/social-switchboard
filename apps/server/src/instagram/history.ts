@@ -1,4 +1,4 @@
-import { and, eq, min, ne, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, min, ne, sql } from 'drizzle-orm';
 import type { Db } from '../db/client';
 import {
   contactEvents,
@@ -24,6 +24,11 @@ import { decryptOptional } from './settings';
 // Run with: docker compose exec app node dist/cli.js import-history <username> [days]
 
 const DAY = 24 * 3_600_000;
+/**
+ * A message Switchboard received is stamped when it was handled, which can be a while after
+ * Instagram's own time for it (a retried delivery), so history stops this far short of it.
+ */
+const LIVE_LAG = 10 * 60_000;
 
 /**
  * Imported messages take seqs below zero, in time order, so they sort before live messages
@@ -108,8 +113,13 @@ async function importConversation(
       .select({ at: min(messages.createdAt) })
       .from(messages)
       .where(and(eq(messages.contactId, contactId), ne(messages.channel, 'simulator')));
-    const before = first?.at?.getTime() ?? Number.POSITIVE_INFINITY;
-    const fresh = wanted.filter((m) => Date.parse(m.created_time) < before);
+    const kept = await tx
+      .select({ id: messages.externalId })
+      .from(messages)
+      .where(and(eq(messages.contactId, contactId), isNotNull(messages.externalId)));
+    const ids = new Set(kept.map((k) => k.id));
+    const before = first?.at ? first.at.getTime() - LIVE_LAG : Number.POSITIVE_INFINITY;
+    const fresh = wanted.filter((m) => Date.parse(m.created_time) < before && !ids.has(m.id));
     for (const m of fresh) {
       const at = new Date(m.created_time);
       const content = contentOf(m, account);

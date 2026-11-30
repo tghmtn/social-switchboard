@@ -1352,8 +1352,8 @@ describe.skipIf(!databaseUrl)('Instagram end to end (fake Meta)', () => {
           participants: { data: [{ id: IG_ID }, { id: 'fan-igsid', username: 'fan_account' }] },
           messages: {
             data: [
-              // Already here: Switchboard received it live.
-              msg('live-copy', 'fan-igsid', new Date(Date.now() + 1000).toISOString(), {
+              // Already here: Switchboard received it live, stamped a little after Instagram's time.
+              msg('live-copy', 'fan-igsid', new Date(Date.now() - 3000).toISOString(), {
                 message: 'hello again',
               }),
               msg('h5', 'fan-igsid', ago(2), { message: 'Do you ship to Canada?' }),
