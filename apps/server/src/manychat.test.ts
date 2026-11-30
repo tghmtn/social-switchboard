@@ -36,15 +36,16 @@ describe('ManyChat contacts file', () => {
       },
     ]);
     const [one, two] = peopleOf(
-      'ig_id,ig_username,first_name,last_name,subscribed_at\n' +
-        "1000000000000001,@fan.one,Ann,'=Smith,2026-06-27T00:46:56.000Z\n" +
-        'not-a-number,fan.two,,,\n',
+      'ig_id,ig_username,first_name,last_name,email,subscribed_at\n' +
+        "1000000000000001,@fan.one,Ann,'=Smith,Ann@Example.test,2026-06-27T00:46:56.000Z\n" +
+        'not-a-number,fan.two,,,not an email,\n',
     );
     expect(one).toEqual({
       igId: '1000000000000001',
       username: 'fan.one',
       firstName: 'Ann',
       lastName: '=Smith',
+      email: 'ann@example.test',
       subscribedAt: new Date('2026-06-27T00:46:56.000Z'),
     });
     expect(two).toEqual({
@@ -111,24 +112,33 @@ describe.skipIf(!databaseUrl)('ManyChat contacts import', () => {
     const { contactId: sameName } = await dm('2000000000000002', 'Same.Name');
 
     const totals = await importManychat(db, account?.id ?? '', [
-      { igId: '1000000000000001', username: 'same.id', firstName: 'Ann', lastName: 'Lee' },
+      {
+        igId: '1000000000000001',
+        username: 'same.id',
+        firstName: 'Ann',
+        lastName: 'Lee',
+        email: 'ann@example.test',
+      },
       // ManyChat's copy of a long id can be a digit off: the username still finds them.
       { igId: '2000000000000003', username: 'same.name', firstName: 'Bo' },
       {
         igId: '3000000000000003',
         username: 'new.fan',
         firstName: 'Cy',
+        phone: '+15555550123',
         subscribedAt: new Date('2026-06-27T00:46:56Z'),
       },
       { username: 'no.id', firstName: 'Di' },
     ]);
-    expect(totals).toEqual({ found: 2, named: 2, added: 1, skipped: 1 });
+    expect(totals).toEqual({ found: 2, named: 2, emails: 2, added: 1, skipped: 1 });
 
     const people = await db
       .select({
         id: schema.contacts.id,
         firstName: schema.contacts.firstName,
         lastName: schema.contacts.lastName,
+        email: schema.contacts.email,
+        phone: schema.contacts.phone,
         status: schema.contacts.conversationStatus,
         createdAt: schema.contacts.createdAt,
         externalId: schema.contactIdentities.externalId,
@@ -139,10 +149,16 @@ describe.skipIf(!databaseUrl)('ManyChat contacts import', () => {
         eq(schema.contactIdentities.contactId, schema.contacts.id),
       );
     const by = Object.fromEntries(people.map((p) => [p.externalId, p]));
-    expect(by['1000000000000001']).toMatchObject({ id: sameId, firstName: 'Ann', lastName: 'Lee' });
+    expect(by['1000000000000001']).toMatchObject({
+      id: sameId,
+      firstName: 'Ann',
+      lastName: 'Lee',
+      email: 'ann@example.test',
+    });
     expect(by['2000000000000002']).toMatchObject({ id: sameName, firstName: 'Bo' });
     expect(by['3000000000000003']).toMatchObject({
       firstName: 'Cy',
+      phone: '+15555550123',
       status: 'closed',
       createdAt: new Date('2026-06-27T00:46:56Z'),
     });
@@ -157,7 +173,7 @@ describe.skipIf(!databaseUrl)('ManyChat contacts import', () => {
       { igId: '1000000000000001', firstName: 'Ann' },
       { igId: '3000000000000003', firstName: 'Cy' },
     ]);
-    expect(again).toEqual({ found: 2, named: 0, added: 0, skipped: 0 });
+    expect(again).toEqual({ found: 2, named: 0, emails: 0, added: 0, skipped: 0 });
     const [annie] = await db
       .select({ firstName: schema.contacts.firstName })
       .from(schema.contacts)

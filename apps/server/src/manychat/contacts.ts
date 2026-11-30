@@ -4,9 +4,10 @@ import { contactEvents, contactIdentities, contacts, instagramAccounts } from '.
 import { findOrCreateContact } from '../runtime/contacts';
 
 // Brings in the people an Instagram account had in ManyChat, from a CSV of them: ig_id,
-// ig_username, first_name, last_name and subscribed_at, one row each. ManyChat and Switchboard know
-// a person by the same Instagram id, so someone already here is found by it (or by username,
-// where ManyChat's copy of the id lost its last digits) and only gains a name they're missing.
+// ig_username, first_name, last_name, email, phone and subscribed_at, one row each. ManyChat and
+// Switchboard know a person by the same Instagram id, so someone already here is found by it (or
+// by username, where ManyChat's copy of the id lost its last digits) and only gains the name,
+// email or phone they're missing.
 // Anyone else is added without messages: they're in Contacts but not the inbox, and when they
 // write, the conversation lands on them. ManyChat's automatic tags stay behind.
 // Run with: docker compose exec -T app node dist/cli.js import-manychat <username> < people.csv
@@ -16,6 +17,8 @@ export type ManychatPerson = {
   username?: string;
   firstName?: string;
   lastName?: string;
+  email?: string;
+  phone?: string;
   subscribedAt?: Date;
 };
 
@@ -66,6 +69,8 @@ export function peopleOf(csv: string): ManychatPerson[] {
       username: text(r.ig_username)?.replace(/^@/, ''),
       firstName: text(r.first_name),
       lastName: text(r.last_name),
+      email: text(r.email)?.includes('@') ? text(r.email)?.toLowerCase() : undefined,
+      phone: text(r.phone),
       subscribedAt:
         subscribedAt && !Number.isNaN(subscribedAt.getTime()) ? subscribedAt : undefined,
     };
@@ -79,7 +84,7 @@ export async function importManychat(db: Db, accountId: string, people: Manychat
     .where(eq(instagramAccounts.id, accountId));
   if (!account) throw new Error('No such Instagram account.');
   const { workspaceId, igUserId } = account;
-  const totals = { found: 0, named: 0, added: 0, skipped: 0 };
+  const totals = { found: 0, named: 0, emails: 0, added: 0, skipped: 0 };
 
   for (const p of people) {
     const [byId] = p.igId
@@ -129,6 +134,23 @@ export async function importManychat(db: Db, accountId: string, people: Manychat
         )
         .returning({ id: contacts.id });
       if (named.length) totals.named++;
+      if (p.email || p.phone) {
+        const reached = await db
+          .update(contacts)
+          .set({
+            email: sql`coalesce(${contacts.email}, ${p.email ?? null})`,
+            phone: sql`coalesce(${contacts.phone}, ${p.phone ?? null})`,
+          })
+          .where(
+            and(
+              eq(contacts.id, known.contactId),
+              sql`(${contacts.email} is null and ${p.email ?? null}::text is not null)
+                or (${contacts.phone} is null and ${p.phone ?? null}::text is not null)`,
+            ),
+          )
+          .returning({ id: contacts.id });
+        if (reached.length) totals.emails++;
+      }
       if (p.username)
         await db
           .update(contactIdentities)
@@ -158,11 +180,17 @@ export async function importManychat(db: Db, accountId: string, people: Manychat
       });
       if (!isNew) return;
       totals.added++;
+      if (p.email || p.phone) totals.emails++;
       // Known since they first met the account in ManyChat; nothing to answer, so closed.
       const since = p.subscribedAt ?? new Date();
       await tx
         .update(contacts)
-        .set({ createdAt: since, conversationStatus: 'closed' })
+        .set({
+          createdAt: since,
+          conversationStatus: 'closed',
+          email: p.email ?? null,
+          phone: p.phone ?? null,
+        })
         .where(eq(contacts.id, contactId));
       await tx
         .update(contactEvents)
