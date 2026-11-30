@@ -787,7 +787,7 @@ function Bubble({ m }: { m: InboxDetail['messages'][number] }) {
                 </p>
               ) : p.type === 'image' ? (
                 // biome-ignore lint/suspicious/noArrayIndexKey: parts have no ids and never reorder
-                <img key={i} src={p.url} alt="" className="max-h-56 max-w-full" loading="lazy" />
+                <Media key={i} type="image" url={p.url} />
               ) : (
                 // biome-ignore lint/suspicious/noArrayIndexKey: parts have no ids and never reorder
                 <a key={i} href={p.url} target="_blank" rel="noopener noreferrer">

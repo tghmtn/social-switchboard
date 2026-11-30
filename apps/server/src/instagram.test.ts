@@ -6,7 +6,7 @@ import { buildApp } from './app';
 import { loadConfig } from './config';
 import { createDb, runMigrations } from './db/client';
 import { contacts, instagramAccounts, messages, webhookEvents } from './db/schema';
-import { attachmentLine, attachmentsOf } from './instagram/attachments';
+import { attachmentLine, attachmentParts, attachmentsOf } from './instagram/attachments';
 import { toInstagramMessages } from './instagram/channel';
 import { isPdfUrl, setHttp } from './instagram/graph';
 import { resumeDue, setEchoGraceMs, TAKEOVER_PAUSE } from './instagram/takeover';
@@ -214,6 +214,46 @@ describe('attachments people send', () => {
       },
       { type: 'other', kind: 'template' },
     ]);
+  });
+
+  it('turns what a person sends from the Instagram app into message parts', () => {
+    const sent = attachmentsOf([
+      { type: 'image', payload: { url: cdn } },
+      { type: 'video', payload: { url: `${cdn}&v` } },
+      { type: 'ig_reel', payload: { url: 'https://www.instagram.com/reel/abc/', title: 'Tacos' } },
+      {
+        type: 'template',
+        payload: {
+          generic: {
+            elements: [
+              {
+                title: 'Want the guide?',
+                image_url: 'https://cdn.example.test/g.jpg',
+                buttons: [
+                  { type: 'open_url', url: 'https://bot.example.test/r', title: 'Get it' },
+                  { type: 'postback', title: 'Yes!', payload: 'ACT::1' },
+                ],
+              },
+            ],
+          },
+        },
+      },
+      { type: 'ephemeral' },
+    ]);
+    expect(attachmentParts(sent)).toEqual({
+      parts: [
+        { type: 'image', url: cdn },
+        { type: 'file', url: `${cdn}&v`, name: 'Video' },
+        { type: 'text', text: 'Shared a reel: Tacos\nhttps://www.instagram.com/reel/abc/' },
+        { type: 'image', url: 'https://cdn.example.test/g.jpg' },
+        { type: 'text', text: 'Want the guide?' },
+        { type: 'text', text: '(a photo or attachment)' },
+      ],
+      buttons: [
+        { id: 'b1', kind: 'url', label: 'Get it', url: 'https://bot.example.test/r' },
+        { id: 'b2', kind: 'flow', label: 'Yes!' },
+      ],
+    });
   });
 
   it('describes each in a line', () => {
@@ -1174,6 +1214,68 @@ describe.skipIf(!databaseUrl)('Instagram end to end (fake Meta)', () => {
     await webhook(dm('in-3', 'hello'));
     await settled();
     expect(sends()).toHaveLength(1);
+  });
+
+  it('keeps the photo or card a person sends from the Instagram app', async () => {
+    setEchoGraceMs(0);
+    await connect();
+    const echo = (mid: string, message: object) => ({
+      object: 'instagram',
+      entry: [
+        {
+          id: IG_ID,
+          messaging: [
+            {
+              sender: { id: IG_ID },
+              recipient: { id: 'fan-igsid' },
+              message: { mid, is_echo: true, ...message },
+            },
+          ],
+        },
+      ],
+    });
+    const photo = 'https://lookaside.example.test/ig_messaging_cdn/?asset_id=2&signature=y';
+    await webhook(echo('typed-1', { attachments: [{ type: 'image', payload: { url: photo } }] }));
+    await settled();
+    // Another tool still connected to the account (ManyChat, say) sends cards.
+    await webhook(
+      echo('typed-2', {
+        attachments: [
+          {
+            type: 'template',
+            payload: {
+              generic: {
+                elements: [
+                  {
+                    title: 'Christmas bags here!',
+                    buttons: [{ type: 'postback', title: 'Send me the link', payload: 'X' }],
+                  },
+                ],
+              },
+            },
+          },
+        ],
+      }),
+    );
+    await settled();
+
+    const sent = await db
+      .select({ content: messages.content })
+      .from(messages)
+      .where(eq(messages.direction, 'out'))
+      .orderBy(messages.seq);
+    expect(sent.map((m) => m.content)).toMatchObject([
+      { byPerson: true, message: { parts: [{ type: 'image', url: photo }], buttons: [] } },
+      {
+        byPerson: true,
+        message: {
+          parts: [{ type: 'text', text: 'Christmas bags here!' }],
+          buttons: [{ id: 'b1', kind: 'flow', label: 'Send me the link' }],
+        },
+      },
+    ]);
+    // Either one is a person taking over.
+    expect((await db.select().from(contacts))[0]?.automationPausedAt).toBeInstanceOf(Date);
   });
 
   it('runs a conversation from the inbox', async () => {

@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNotNull, lt, lte } from 'drizzle-orm';
 import type { Db } from '../db/client';
-import { contacts, messages, sentMessageIds } from '../db/schema';
+import { contacts, type InboundAttachment, messages, sentMessageIds } from '../db/schema';
 import {
   findOrCreateContact,
   lockContact,
@@ -8,6 +8,7 @@ import {
   recordEvent,
   TAKEOVER_PAUSE,
 } from '../runtime/contacts';
+import { attachmentParts } from './attachments';
 
 export { TAKEOVER_PAUSE };
 
@@ -56,6 +57,8 @@ export async function personReplied(
     igsid: string;
     mid?: string;
     text?: string;
+    /** A photo, shared reel or card they sent along with (or instead of) words. */
+    attachments?: InboundAttachment[];
     /** instagram (default) or facebook: the same echo rules apply to Messenger. */
     channel?: string;
   },
@@ -73,6 +76,10 @@ export async function personReplied(
     await lockContact(tx, contactId);
     const now = new Date();
     const until = await pauseForPerson(tx, contactId, now);
+    const sent = attachmentParts(input.attachments ?? []);
+    const parts = input.text
+      ? [{ type: 'text' as const, text: input.text }, ...sent.parts]
+      : sent.parts;
     await tx.insert(messages).values({
       workspaceId: input.workspaceId,
       contactId,
@@ -84,8 +91,8 @@ export async function personReplied(
       content: {
         kind: 'out',
         message: {
-          parts: [{ type: 'text', text: input.text ?? '(a photo or attachment)' }],
-          buttons: [],
+          parts: parts.length ? parts : [{ type: 'text', text: '(a photo or attachment)' }],
+          buttons: sent.buttons,
           quickReplies: [],
         },
         payloads: {},

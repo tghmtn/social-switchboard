@@ -1,3 +1,4 @@
+import type { MessagePart, OutboundButton } from '@social-switchboard/flow';
 import type { InboundAttachment, InboundCard } from '../db/schema';
 
 // What people send besides words, from a Meta messaging webhook's message.attachments. Instagram
@@ -93,4 +94,39 @@ export function attachmentLine(a: InboundAttachment): string {
     default:
       return '(a photo or attachment)';
   }
+}
+
+const NAMES = { video: 'Video', audio: 'Voice message', file: 'File' } as const;
+
+/**
+ * Attachments as the parts and buttons of a message we sent, for what a person sends from the
+ * Instagram app (its echo): photos show as photos, other media and files as links, cards as
+ * their words and buttons.
+ */
+export function attachmentParts(attachments: InboundAttachment[]) {
+  const parts: MessagePart[] = [];
+  const buttons: OutboundButton[] = [];
+  for (const a of attachments) {
+    if (a.type === 'image') parts.push({ type: 'image', url: a.url });
+    else if (a.type === 'video' || a.type === 'audio' || a.type === 'file')
+      parts.push({ type: 'file', url: a.url, name: NAMES[a.type] });
+    else if (a.type === 'share')
+      parts.push({ type: 'text', text: [attachmentLine(a), a.url].filter(Boolean).join('\n') });
+    else if (a.type === 'template')
+      for (const card of a.elements) {
+        if (card.imageUrl) parts.push({ type: 'image', url: card.imageUrl });
+        const words = [card.title, card.subtitle, card.url].filter(Boolean).join('\n');
+        if (words) parts.push({ type: 'text', text: words });
+        for (const b of card.buttons) {
+          const id = `b${buttons.length + 1}`;
+          buttons.push(
+            b.url
+              ? { id, kind: 'url', label: b.title, url: b.url }
+              : { id, kind: 'flow', label: b.title },
+          );
+        }
+      }
+    else parts.push({ type: 'text', text: attachmentLine(a) });
+  }
+  return { parts, buttons };
 }

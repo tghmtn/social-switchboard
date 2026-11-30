@@ -85,6 +85,7 @@ export async function handlePage(
           igsid: to,
           mid: m.message.mid,
           text: m.message.text,
+          attachments: attachmentsOf(m.message.attachments),
           channel: 'facebook',
         });
         continue;

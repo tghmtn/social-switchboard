@@ -143,6 +143,7 @@ async function handle(deps: { db: Db; runtime: RuntimeDeps; appSecret: string },
           igsid: to,
           mid: m.message.mid,
           text: m.message.text,
+          attachments: attachmentsOf(m.message.attachments),
         });
         continue;
       }
