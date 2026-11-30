@@ -6,11 +6,13 @@ import { createDb } from './db/client';
 import { instagramAccounts, sessions, users } from './db/schema';
 import { importHistory } from './instagram/history';
 import { log, logError } from './log';
+import { importManychat, peopleOf } from './manychat/contacts';
 
 // Server-side commands, run inside the app container:
 //   docker compose exec app node dist/cli.js backup
 //   docker compose exec app node dist/cli.js reset-password you@example.com
 //   docker compose exec app node dist/cli.js import-history your.username 14
+//   docker compose exec -T app node dist/cli.js import-manychat your.username < people.csv
 
 const [command, arg, arg2] = process.argv.slice(2);
 
@@ -127,6 +129,31 @@ async function importHistoryCommand(username: string | undefined, days = 14) {
   }
 }
 
+async function importManychatCommand(username: string | undefined) {
+  const config = loadConfig();
+  const { db, pool } = createDb(config.databaseUrl);
+  try {
+    const accounts = await db
+      .select({ id: instagramAccounts.id, username: instagramAccounts.username })
+      .from(instagramAccounts);
+    const account = accounts.find((a) => a.username === username?.replace(/^@/, ''));
+    if (!account || process.stdin.isTTY) {
+      console.error(
+        `usage: node dist/cli.js import-manychat <username> < people.csv (accounts: ${accounts.map((a) => a.username).join(', ') || 'none'})`,
+      );
+      process.exitCode = 1;
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+    const people = peopleOf(Buffer.concat(chunks).toString('utf8'));
+    const totals = await importManychat(db, account.id, people);
+    log(`imported @${account.username}'s ManyChat contacts`, { rows: people.length, ...totals });
+  } finally {
+    await pool.end();
+  }
+}
+
 switch (command) {
   case 'backup': {
     try {
@@ -143,9 +170,12 @@ switch (command) {
   case 'import-history':
     await importHistoryCommand(arg, arg2 ? Number(arg2) : undefined);
     break;
+  case 'import-manychat':
+    await importManychatCommand(arg);
+    break;
   default:
     console.error(
-      'usage: node dist/cli.js backup | reset-password <email> | import-history <username> [days]',
+      'usage: node dist/cli.js backup | reset-password <email> | import-history <username> [days] | import-manychat <username> < people.csv',
     );
     process.exit(1);
 }
