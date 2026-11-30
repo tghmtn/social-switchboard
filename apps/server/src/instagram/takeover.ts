@@ -8,7 +8,7 @@ import {
   recordEvent,
   TAKEOVER_PAUSE,
 } from '../runtime/contacts';
-import { attachmentParts } from './attachments';
+import { sentMessage } from './attachments';
 
 export { TAKEOVER_PAUSE };
 
@@ -76,10 +76,6 @@ export async function personReplied(
     await lockContact(tx, contactId);
     const now = new Date();
     const until = await pauseForPerson(tx, contactId, now);
-    const sent = attachmentParts(input.attachments ?? []);
-    const parts = input.text
-      ? [{ type: 'text' as const, text: input.text }, ...sent.parts]
-      : sent.parts;
     await tx.insert(messages).values({
       workspaceId: input.workspaceId,
       contactId,
@@ -90,11 +86,7 @@ export async function personReplied(
       externalId: input.mid,
       content: {
         kind: 'out',
-        message: {
-          parts: parts.length ? parts : [{ type: 'text', text: '(a photo or attachment)' }],
-          buttons: sent.buttons,
-          quickReplies: [],
-        },
+        message: sentMessage(input.text, input.attachments ?? []),
         payloads: {},
         byPerson: true,
       },

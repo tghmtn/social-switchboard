@@ -3,14 +3,16 @@ import { hashPassword } from './auth/password';
 import { runBackup } from './backup';
 import { loadConfig } from './config';
 import { createDb } from './db/client';
-import { sessions, users } from './db/schema';
+import { instagramAccounts, sessions, users } from './db/schema';
+import { importHistory } from './instagram/history';
 import { log, logError } from './log';
 
 // Server-side commands, run inside the app container:
 //   docker compose exec app node dist/cli.js backup
 //   docker compose exec app node dist/cli.js reset-password you@example.com
+//   docker compose exec app node dist/cli.js import-history your.username 14
 
-const [command, arg] = process.argv.slice(2);
+const [command, arg, arg2] = process.argv.slice(2);
 
 /** Reads a line without echoing it (a terminal), or the next line of piped input. */
 function askHidden(prompt: string, piped: string[]): Promise<string> {
@@ -102,6 +104,29 @@ async function resetPassword(email: string | undefined) {
   }
 }
 
+/** Brings an Instagram account's recent DMs into the inbox (instagram/history.ts). */
+async function importHistoryCommand(username: string | undefined, days = 14) {
+  const config = loadConfig();
+  const { db, pool } = createDb(config.databaseUrl);
+  try {
+    const accounts = await db
+      .select({ id: instagramAccounts.id, username: instagramAccounts.username })
+      .from(instagramAccounts);
+    const account = accounts.find((a) => a.username === username?.replace(/^@/, ''));
+    if (!account || !(days > 0 && days <= 90)) {
+      console.error(
+        `usage: node dist/cli.js import-history <username> [days, up to 90] (accounts: ${accounts.map((a) => a.username).join(', ') || 'none'})`,
+      );
+      process.exitCode = 1;
+      return;
+    }
+    const totals = await importHistory({ db, appSecret: config.appSecret, log }, account.id, days);
+    log(`imported @${account.username}'s last ${days} days`, totals);
+  } finally {
+    await pool.end();
+  }
+}
+
 switch (command) {
   case 'backup': {
     try {
@@ -115,7 +140,12 @@ switch (command) {
   case 'reset-password':
     await resetPassword(arg);
     break;
+  case 'import-history':
+    await importHistoryCommand(arg, arg2 ? Number(arg2) : undefined);
+    break;
   default:
-    console.error('usage: node dist/cli.js backup | reset-password <email>');
+    console.error(
+      'usage: node dist/cli.js backup | reset-password <email> | import-history <username> [days]',
+    );
     process.exit(1);
 }

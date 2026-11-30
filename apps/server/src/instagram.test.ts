@@ -5,10 +5,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from './app';
 import { loadConfig } from './config';
 import { createDb, runMigrations } from './db/client';
-import { contacts, instagramAccounts, messages, webhookEvents } from './db/schema';
+import { contactAvatars, contacts, instagramAccounts, messages, webhookEvents } from './db/schema';
 import { attachmentLine, attachmentParts, attachmentsOf } from './instagram/attachments';
 import { toInstagramMessages } from './instagram/channel';
 import { isPdfUrl, setHttp } from './instagram/graph';
+import { importHistory } from './instagram/history';
 import { resumeDue, setEchoGraceMs, TAKEOVER_PAUSE } from './instagram/takeover';
 import { refreshExpiringTokens } from './instagram/tokens';
 import { signRequest } from './meta';
@@ -311,6 +312,8 @@ describe.skipIf(!databaseUrl)('Instagram end to end (fake Meta)', () => {
   let fanFollows = true;
   /** Sends wait on this, to hold a delivery mid-way. */
   let hold: Promise<void> = Promise.resolve();
+  /** The account's DM threads as the conversations API pages them, most recent first. */
+  let history: object[][] = [];
 
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -365,6 +368,19 @@ describe.skipIf(!databaseUrl)('Instagram end to end (fake Meta)', () => {
               paging: { cursors: { after: 'c1' }, next: 'https://graph.facebook.com/next' },
             });
     }
+    if (path === `/${IG_ID}/conversations`) {
+      const n = Number(url.searchParams.get('after') ?? 0);
+      return json({
+        data: history[n] ?? [],
+        ...(history[n + 1] ? { paging: { cursors: { after: String(n + 1) }, next: 'x' } } : {}),
+      });
+    }
+    if (path === '/old-fan-igsid')
+      return json({
+        username: 'old_fan',
+        name: 'Old Fan',
+        profile_pic: 'https://cdn.example.test/o.jpg',
+      });
     if (url.host === 'api.instagram.com')
       return json({ access_token: 'short-token', user_id: Number(IG_ID) });
     if (path === '/access_token')
@@ -459,6 +475,7 @@ describe.skipIf(!databaseUrl)('Instagram end to end (fake Meta)', () => {
     messagesOff = false;
     hold = Promise.resolve();
     nextMids = [];
+    history = [];
     fanFollows = true;
     setEchoGraceMs(30_000);
     await db.execute(sql`truncate workspaces, users, webhook_events cascade`);
@@ -1276,6 +1293,149 @@ describe.skipIf(!databaseUrl)('Instagram end to end (fake Meta)', () => {
     ]);
     // Either one is a person taking over.
     expect((await db.select().from(contacts))[0]?.automationPausedAt).toBeInstanceOf(Date);
+  });
+
+  it('brings in recent DM history as read, closed conversations', async () => {
+    await connect();
+    // Someone Switchboard already knows: they wrote after it was connected.
+    await webhook({
+      object: 'instagram',
+      entry: [
+        {
+          id: IG_ID,
+          messaging: [
+            {
+              sender: { id: 'fan-igsid' },
+              recipient: { id: IG_ID },
+              message: { mid: 'live-1', text: 'hello again' },
+            },
+          ],
+        },
+      ],
+    });
+    await settled();
+    const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+    const msg = (id: string, from: string, at: string, extra: object) => ({
+      id,
+      created_time: at,
+      from: { id: from },
+      message: '',
+      ...extra,
+    });
+    const card = {
+      generic_template: {
+        title: 'Here you go! 🎄',
+        cta: [{ title: 'Get the guide', type: 'web_url', url: 'https://bot.example.test/r' }],
+      },
+    };
+    history = [
+      [
+        {
+          id: 'conv-old-fan',
+          updated_time: ago(1),
+          participants: { data: [{ id: IG_ID }, { id: 'old-fan-igsid', username: 'old_fan' }] },
+          // Newest first, as Meta lists them.
+          messages: {
+            data: [
+              msg('h4', IG_ID, ago(1), { attachments: { data: [card] } }),
+              msg('h3', 'old-fan-igsid', ago(1.01), { message: 'Send me the link' }),
+              msg('h2', 'old-fan-igsid', ago(3), {
+                story: { reply_to: { link: 'https://cdn.example.test/s', id: 's1' } },
+              }),
+              msg('h1', IG_ID, ago(20), { message: 'Too old to bring in' }),
+            ],
+          },
+        },
+        {
+          id: 'conv-fan',
+          updated_time: ago(0),
+          participants: { data: [{ id: IG_ID }, { id: 'fan-igsid', username: 'fan_account' }] },
+          messages: {
+            data: [
+              // Already here: Switchboard received it live.
+              msg('live-copy', 'fan-igsid', new Date(Date.now() + 1000).toISOString(), {
+                message: 'hello again',
+              }),
+              msg('h5', 'fan-igsid', ago(2), { message: 'Do you ship to Canada?' }),
+            ],
+          },
+        },
+      ],
+      [
+        {
+          id: 'conv-ancient',
+          updated_time: ago(30),
+          participants: { data: [{ id: IG_ID }, { id: 'ancient-igsid' }] },
+          messages: { data: [msg('h0', 'ancient-igsid', ago(30), { message: 'hi' })] },
+        },
+      ],
+    ];
+    const [account] = await db.select().from(instagramAccounts);
+    const deps = { db, appSecret: config.appSecret };
+    expect(await importHistory(deps, account?.id ?? '', 14)).toEqual({
+      conversations: 2,
+      newContacts: 1,
+      messages: 4,
+      failed: 0,
+    });
+
+    type Listed = {
+      contactId: string;
+      username: string;
+      status: string;
+      unread: number;
+      last: { text: string };
+    };
+    const all = await call<{ conversations: Listed[] }>('GET', '/api/inbox?view=all');
+    expect(all.body.conversations).toHaveLength(2);
+    const oldFan = all.body.conversations.find((c) => c.username === 'old_fan');
+    expect(oldFan).toMatchObject({
+      status: 'closed',
+      unread: 0,
+      last: { text: 'Here you go! 🎄' },
+    });
+    // The one Switchboard already had keeps its unread live message, and nothing more.
+    expect(all.body.conversations.find((c) => c.username === 'fan_account')?.unread).toBe(1);
+    const open = await call<{ conversations: Listed[] }>('GET', '/api/inbox?view=open');
+    expect(open.body.conversations.map((c) => c.username)).toEqual(['fan_account']);
+
+    type Detail = { messages: { by: string; content: Record<string, unknown> }[] };
+    const thread = await call<Detail>('GET', `/api/inbox/${oldFan?.contactId}`);
+    expect(thread.body.messages).toMatchObject([
+      {
+        by: 'them',
+        content: { story: { kind: 'reply', id: 's1', url: 'https://cdn.example.test/s' } },
+      },
+      { by: 'them', content: { text: 'Send me the link', imported: true } },
+      {
+        by: 'Before Switchboard',
+        content: {
+          message: {
+            parts: [{ type: 'text', text: 'Here you go! 🎄' }],
+            buttons: [{ kind: 'url', label: 'Get the guide', url: 'https://bot.example.test/r' }],
+          },
+        },
+      },
+    ]);
+    const fanThread = await call<Detail>(
+      'GET',
+      `/api/inbox/${all.body.conversations.find((c) => c.username === 'fan_account')?.contactId}`,
+    );
+    expect(fanThread.body.messages.map((m) => m.content.text)).toEqual([
+      'Do you ship to Canada?',
+      'hello again',
+    ]);
+    // Their name and picture came along, as when someone new messages.
+    const [named] = await db
+      .select()
+      .from(contacts)
+      .where(eq(contacts.id, oldFan?.contactId ?? ''));
+    expect(named).toMatchObject({ firstName: 'Old', lastName: 'Fan' });
+    expect(await db.select().from(contactAvatars)).toHaveLength(2);
+
+    // Running it again brings nothing twice.
+    expect(await importHistory(deps, account?.id ?? '', 14)).toMatchObject({ messages: 0 });
+    expect(await db.select().from(messages)).toHaveLength(5);
   });
 
   it('runs a conversation from the inbox', async () => {

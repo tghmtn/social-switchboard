@@ -1,5 +1,6 @@
-import type { MessagePart, OutboundButton } from '@social-switchboard/flow';
+import type { MessagePart, OutboundButton, OutboundMessage } from '@social-switchboard/flow';
 import type { InboundAttachment, InboundCard } from '../db/schema';
+import type { HistoryMessage } from './graph';
 
 // What people send besides words, from a Meta messaging webhook's message.attachments. Instagram
 // and Messenger share the shape: { type, payload: { url, title, ... } }, with cards (a generic
@@ -40,14 +41,17 @@ function cards(payload: Record<string, unknown>): InboundCard[] {
     subtitle: text(e.subtitle),
     imageUrl: webUrl(e.image_url),
     url: webUrl((e.default_action as { url?: unknown } | undefined)?.url),
-    // Link buttons (open_url, web_url) carry a url; a postback only answers that account's bot.
-    buttons: list(e.buttons).flatMap((b) => {
-      const url = webUrl(b.url);
-      const title = text(b.title) ?? url;
-      return title ? [{ title, url }] : [];
-    }),
+    buttons: buttonsOf(e.buttons),
   }));
 }
+
+/** Link buttons (open_url, web_url) carry a url; a postback only answers that account's bot. */
+const buttonsOf = (raw: unknown) =>
+  list(raw).flatMap((b) => {
+    const url = webUrl(b.url);
+    const title = text(b.title) ?? url;
+    return title ? [{ title, url }] : [];
+  });
 
 /** The attachments worth keeping on the stored message. A story mention is kept as its story. */
 export function attachmentsOf(raw: RawAttachment[] | undefined): InboundAttachment[] {
@@ -64,6 +68,50 @@ export function attachmentsOf(raw: RawAttachment[] | undefined): InboundAttachme
     if (elements.length) return [{ type: 'template', elements }];
     return [{ type: 'other', kind }];
   });
+}
+
+/**
+ * The attachments of a message read back from Meta's conversations API (instagram/history.ts),
+ * which shapes them differently from a webhook: cards as generic_template with cta buttons,
+ * media as image_data, video_data or file_url, and shares on their own.
+ */
+export function historyAttachments(m: HistoryMessage): InboundAttachment[] {
+  const found: InboundAttachment[] = [];
+  for (const a of m.attachments?.data ?? []) {
+    const card = a.generic_template;
+    const image = webUrl(a.image_data?.animated_gif_url) ?? webUrl(a.image_data?.url);
+    const video = webUrl(typeof a.video_data === 'string' ? a.video_data : a.video_data?.url);
+    const file = webUrl(a.file_url);
+    const mime = a.mime_type ?? '';
+    if (card)
+      found.push({
+        type: 'template',
+        elements: [
+          {
+            title: text(card.title),
+            subtitle: text(card.subtitle),
+            imageUrl: webUrl(card.media_url),
+            buttons: buttonsOf(card.cta),
+          },
+        ],
+      });
+    else if (image) found.push({ type: 'image', url: image });
+    else if (video) found.push({ type: 'video', url: video });
+    else if (file)
+      found.push({
+        type: mime.startsWith('audio/') ? 'audio' : mime.startsWith('video/') ? 'video' : 'file',
+        url: file,
+      });
+    else found.push({ type: 'other', kind: 'attachment' });
+  }
+  for (const share of m.shares?.data ?? [])
+    found.push({
+      type: 'share',
+      kind: 'share',
+      url: webUrl(share.link),
+      title: text(share.name) ?? text(share.description),
+    });
+  return found;
 }
 
 /** One line for an attachment, for the conversation list and transcripts. */
@@ -129,4 +177,18 @@ export function attachmentParts(attachments: InboundAttachment[]) {
     else parts.push({ type: 'text', text: attachmentLine(a) });
   }
   return { parts, buttons };
+}
+
+/** A message the account sent outside Switchboard (an echo, or history): words, then attachments. */
+export function sentMessage(
+  words: string | undefined,
+  attachments: InboundAttachment[],
+): OutboundMessage {
+  const { parts, buttons } = attachmentParts(attachments);
+  if (words) parts.unshift({ type: 'text', text: words });
+  return {
+    parts: parts.length ? parts : [{ type: 'text', text: '(a photo or attachment)' }],
+    buttons,
+    quickReplies: [],
+  };
 }

@@ -301,6 +301,7 @@ export const inboxRoutes =
             kind: string;
             sentBy?: string;
             byPerson?: boolean;
+            imported?: boolean;
             privateReplyTo?: string;
             publicReplyTo?: string;
           };
@@ -315,9 +316,11 @@ export const inboxRoutes =
             by:
               m.direction === 'in'
                 ? 'them'
-                : content.byPerson
-                  ? (content.sentBy && names.get(content.sentBy)) || 'You (in Instagram)'
-                  : 'Automation',
+                : content.imported
+                  ? 'Before Switchboard'
+                  : content.byPerson
+                    ? (content.sentBy && names.get(content.sentBy)) || 'You (in Instagram)'
+                    : 'Automation',
           };
         }),
         notes: notes.map((n) => ({

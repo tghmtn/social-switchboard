@@ -479,6 +479,8 @@ export type InboundContent = {
   story?: InboundStory;
   /** What they sent besides words: photos, shared reels, cards (instagram/attachments.ts). */
   attachments?: InboundAttachment[];
+  /** Read back from the channel's history (instagram/history.ts), from before it was connected. */
+  imported?: true;
 };
 /** Instagram's story link expires after a while, so it may no longer open. */
 export type InboundStory = { kind: 'reply' | 'mention'; id?: string; url?: string };
@@ -513,6 +515,8 @@ export type OutboundContent = {
   byPerson?: true;
   /** The teammate who sent it from the inbox. */
   sentBy?: string;
+  /** Read back from the channel's history (instagram/history.ts): sent before it was connected. */
+  imported?: true;
 };
 
 export const messageDirection = pgEnum('message_direction', ['in', 'out']);

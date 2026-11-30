@@ -520,6 +520,63 @@ export async function downloadImage(url: string) {
   }
 }
 
+/** A message read back from the conversations API. Fields with nothing in them are left out. */
+export type HistoryMessage = {
+  id: string;
+  created_time: string;
+  from?: { id?: string; username?: string };
+  /** Empty when there are no words. */
+  message?: string;
+  attachments?: {
+    data?: {
+      image_data?: { url?: string; animated_gif_url?: string };
+      video_data?: string | { url?: string };
+      file_url?: string;
+      mime_type?: string;
+      generic_template?: {
+        title?: string;
+        subtitle?: string;
+        media_url?: string;
+        cta?: { title?: string; type?: string; url?: string }[];
+      };
+    }[];
+  };
+  shares?: { data?: { link?: string; name?: string; description?: string }[] };
+  story?: { reply_to?: { link?: string; id?: string }; mention?: { link?: string; id?: string } };
+  is_unsupported?: boolean;
+};
+export type Conversation = {
+  id: string;
+  updated_time: string;
+  participants?: { data?: { id: string; username?: string }[] };
+  messages?: { data?: HistoryMessage[] };
+};
+
+/**
+ * One page of the account's DM threads, most recently active first, each with its latest
+ * messages. Meta shows only a conversation's 20 most recent messages in full; older ones come
+ * back "deleted".
+ */
+export async function conversations(token: string, igUserId: string, host: Host, after?: string) {
+  const url = new URL(`${base(host)}/${igUserId}/conversations`);
+  url.searchParams.set('platform', 'instagram');
+  url.searchParams.set('limit', '10');
+  url.searchParams.set(
+    'fields',
+    'id,updated_time,participants,messages.limit(20){id,created_time,from,message,attachments,shares{link,name,description},story,is_unsupported}',
+  );
+  if (after) url.searchParams.set('after', after);
+  const page = await call<{
+    data?: Conversation[];
+    paging?: { cursors?: { after?: string }; next?: string };
+  }>(await http(url, { headers: bearer(token) }));
+  // Meta's own next link is refused ("Unsupported request"), so the next page goes by cursor.
+  return {
+    conversations: page.data ?? [],
+    after: page.paging?.next ? page.paging.cursors?.after : undefined,
+  };
+}
+
 export type Recipient = { id: string } | { comment_id: string };
 
 export async function sendMessage(
