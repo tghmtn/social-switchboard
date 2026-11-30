@@ -220,7 +220,7 @@ describe.skipIf(!databaseUrl)('Instagram end to end (fake Meta)', () => {
   };
 
   const call = async <T = unknown>(
-    method: 'GET' | 'POST' | 'PUT',
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH',
     url: string,
     payload?: object,
   ) => {
@@ -591,6 +591,66 @@ describe.skipIf(!databaseUrl)('Instagram end to end (fake Meta)', () => {
     await settled();
     const cleared = await call<Status>('GET', '/api/instagram/settings');
     expect(cleared.body.accounts[0]?.statusDetail).toBeNull();
+  });
+
+  it('answers each person once per comment trigger, unless told every comment', async () => {
+    await connect();
+    const { body } = await call<{ flow: { id: string } }>('POST', '/api/flows', {
+      name: 'Guide',
+      starter: 'blank',
+    });
+    await call('PUT', `/api/flows/${body.flow.id}/draft`, {
+      graph: {
+        nodes: [
+          { id: 'start', type: 'start' },
+          { id: 'a', type: 'message', data: { parts: [{ type: 'text', text: 'Hi!' }] } },
+        ],
+        edges: [{ id: 'e1', source: 'start', sourceHandle: 'next', target: 'a' }],
+      },
+    });
+    await call('POST', `/api/flows/${body.flow.id}/publish`, {});
+    const { body: made } = await call<{ trigger: { id: string } }>('POST', '/api/triggers', {
+      flowId: body.flow.id,
+      config: { type: 'comment', publicReplies: ['Check your DMs!'] },
+    });
+    const comment = (id: string, from: string) => ({
+      object: 'instagram',
+      entry: [
+        {
+          id: IG_ID,
+          changes: [
+            {
+              field: 'comments',
+              value: { id, text: `@friend${id}`, from: { id: from }, media: { id: 'm1' } },
+            },
+          ],
+        },
+      ],
+    });
+    const answered = () =>
+      calls
+        .filter((c) => c.method === 'POST')
+        .map((c) => c.url.pathname.split('/').at(-1))
+        .filter((p) => p === 'messages' || p === 'replies');
+
+    // Tagging friends three times: one private reply and one public reply.
+    for (const id of ['c1', 'c2', 'c3']) await webhook(comment(id, 'tagger'));
+    await settled();
+    expect(answered().sort()).toEqual(['messages', 'replies']);
+    // Someone else is still answered.
+    calls = [];
+    await webhook(comment('c4', 'someone-else'));
+    await settled();
+    expect(answered().sort()).toEqual(['messages', 'replies']);
+
+    // Every comment: the same person is answered again.
+    await call('PATCH', `/api/triggers/${made.trigger.id}`, {
+      config: { type: 'comment', publicReplies: ['Check your DMs!'], everyComment: true },
+    });
+    calls = [];
+    await webhook(comment('c5', 'tagger'));
+    await settled();
+    expect(answered().sort()).toEqual(['messages', 'replies']);
   });
 
   it('tells a real PDF link from a page that shows one', async () => {

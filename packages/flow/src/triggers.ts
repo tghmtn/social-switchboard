@@ -31,6 +31,11 @@ export const triggerConfig = z.discriminatedUnion('type', [
       .default([]),
     /** Optional public replies under the comment; one is picked at random. */
     publicReplies: z.array(z.string().trim().min(1).max(300)).max(10).default([]),
+    /**
+     * Answer every comment, even the same person's again. Off (the default): one answer per
+     * person, so someone tagging friends five times gets one reply and one DM.
+     */
+    everyComment: z.boolean().optional(),
   }),
   /** A reply to one of the account's stories (Instagram). It arrives as a DM, so the window is open. */
   z.object({

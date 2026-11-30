@@ -258,6 +258,7 @@ export function TriggersEditor({
           match,
           mediaIds: picked,
           publicReplies: splitList(form.get('publicReplies'), /\n/),
+          everyComment: form.get('everyComment') === 'on',
         };
         break;
       case 'story_reply':
@@ -428,6 +429,28 @@ export function TriggersEditor({
                 {(c.type === 'comment' || c.type === 'keyword' || c.type === 'story_reply') && (
                   <KeywordsRow id={t.id} config={c} onChange={onChange} />
                 )}
+                {c.type === 'comment' && (
+                  <>
+                    <dt className="text-muted">Repeats</dt>
+                    <dd>
+                      {c.everyComment ? 'Every comment' : 'Once per person'}{' '}
+                      <button
+                        type="button"
+                        className="linkbtn"
+                        onClick={async () => {
+                          await api(
+                            `/triggers/${t.id}`,
+                            { config: { ...c, everyComment: !c.everyComment } },
+                            'PATCH',
+                          );
+                          onChange();
+                        }}
+                      >
+                        {c.everyComment ? 'Answer once per person' : 'Answer every comment'}
+                      </button>
+                    </dd>
+                  </>
+                )}
                 {c.type === 'comment' && c.publicReplies.length > 0 && (
                   <>
                     <dt className="text-muted">Reply</dt>
@@ -591,6 +614,16 @@ export function TriggersEditor({
               placeholder={'Check your DMs! 📩\nSent you a message 💌'}
               hint="One per line. Each comment gets one, picked at random, so replies don’t all look the same."
             />
+            <label className="flex cursor-pointer items-center gap-3">
+              <input type="checkbox" name="everyComment" className="h-5 w-5" />
+              <span className="grid leading-tight">
+                <span className="font-bold">Answer every comment from the same person</span>
+                <span className="text-[13px] text-muted">
+                  Off: one reply and DM per person, so someone tagging five friends isn’t answered
+                  five times. Test chat always answers.
+                </span>
+              </span>
+            </label>
             <p className="border-2 border-line bg-surface-2 px-3 py-2 text-[13px]">
               The automation’s first message is sent as Instagram’s private reply to the comment.
               Instagram allows only one until they write back, so give that first message a quick

@@ -293,6 +293,20 @@ export async function receiveComment(deps: RuntimeDeps, input: InboundComment) {
       ? await loadVersion(tx, input.workspaceId, trigger.versionId)
       : undefined;
     if (!trigger || !version) return { contactId, triggered: false };
+    // One answer per person unless the trigger says every comment. Test chat answers every time,
+    // so an automation can be tried again.
+    if (
+      trigger.config.type === 'comment' &&
+      !trigger.config.everyComment &&
+      input.channel !== 'simulator'
+    ) {
+      const [before] = await tx
+        .select({ id: runs.id })
+        .from(runs)
+        .where(and(eq(runs.triggerId, trigger.id), eq(runs.contactId, contactId)))
+        .limit(1);
+      if (before) return { contactId, triggered: false };
+    }
 
     const ctx = await context(
       deps,
