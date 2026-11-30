@@ -564,6 +564,20 @@ function BotStatus({
   );
 }
 
+/** Message text with any web addresses in it made clickable. */
+function Linked({ text }: { text: string }) {
+  return text.split(/(https?:\/\/[^\s<>"]+[^\s<>".,;:!?)\]'])/i).map((piece, i) =>
+    i % 2 ? (
+      // biome-ignore lint/suspicious/noArrayIndexKey: pieces of one string never reorder
+      <a key={i} href={piece} target="_blank" rel="noopener noreferrer" className="break-all">
+        {piece}
+      </a>
+    ) : (
+      piece
+    ),
+  );
+}
+
 function Bubble({ m }: { m: InboxDetail['messages'][number] }) {
   const mine = m.direction === 'out';
   const c: InboxMessageContent = m.content;
@@ -604,7 +618,13 @@ function Bubble({ m }: { m: InboxDetail['messages'][number] }) {
         {c.kind === 'in' ? (
           (c.text !== undefined || c.story?.kind !== 'mention') && (
             <p className="whitespace-pre-wrap break-words">
-              {c.text ?? (c.ref ? `Opened a link (ref=${c.ref})` : '(a photo or attachment)')}
+              {c.text !== undefined ? (
+                <Linked text={c.text} />
+              ) : c.ref ? (
+                `Opened a link (ref=${c.ref})`
+              ) : (
+                '(a photo or attachment)'
+              )}
             </p>
           )
         ) : (
@@ -613,7 +633,7 @@ function Bubble({ m }: { m: InboxDetail['messages'][number] }) {
               p.type === 'text' ? (
                 // biome-ignore lint/suspicious/noArrayIndexKey: parts have no ids and never reorder
                 <p key={i} className="whitespace-pre-wrap break-words">
-                  {p.text}
+                  <Linked text={p.text} />
                 </p>
               ) : p.type === 'image' ? (
                 // biome-ignore lint/suspicious/noArrayIndexKey: parts have no ids and never reorder
@@ -627,11 +647,24 @@ function Bubble({ m }: { m: InboxDetail['messages'][number] }) {
             )}
             {(c.message.buttons.length > 0 || c.message.quickReplies.length > 0) && (
               <span className="flex flex-wrap gap-1.5">
-                {c.message.buttons.map((b) => (
-                  <span key={b.id} className="chip">
-                    {b.label}
-                  </span>
-                ))}
+                {c.message.buttons.map((b) =>
+                  b.kind === 'url' && b.url ? (
+                    <a
+                      key={b.id}
+                      href={b.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="chip"
+                      title={b.url}
+                    >
+                      {b.label} ↗
+                    </a>
+                  ) : (
+                    <span key={b.id} className="chip">
+                      {b.label}
+                    </span>
+                  ),
+                )}
                 {c.message.quickReplies.map((q) => (
                   <span key={q.id} className="chip chip-lime">
                     {q.label}
