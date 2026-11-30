@@ -22,6 +22,7 @@ import { inboxRoutes } from './routes/inbox';
 import { instagramPublicRoutes, instagramRoutes } from './routes/instagram';
 import { legalRoutes } from './routes/legal';
 import { libraryRoutes } from './routes/library';
+import { linkRoutes } from './routes/links';
 import { overviewRoutes } from './routes/overview';
 import { simulatorRoutes } from './routes/simulator';
 import { webchatPublicRoutes, webchatRoutes } from './routes/webchat';
@@ -110,6 +111,7 @@ export async function buildApp(deps: AppDeps, logger: FastifyServerOptions['logg
       db: deps.db,
       channels: deps.channels ?? allChannels(deps.db, config.appSecret),
       now: deps.now,
+      linkBase: config.publicUrl,
       log: (msg, fields) => app.log.info(fields ?? {}, msg),
       notify: notifier({
         db: deps.db,
@@ -132,6 +134,7 @@ export async function buildApp(deps: AppDeps, logger: FastifyServerOptions['logg
   await app.register(healthRoutes(deps), { prefix: '/api' });
   await app.register(authRoutes(deps), { prefix: '/api' });
   await app.register(legalRoutes(routeDeps));
+  await app.register(linkRoutes(routeDeps));
   await app.register(instagramPublicRoutes(routeDeps), { prefix: '/api' });
   await app.register(facebookPublicRoutes(routeDeps), { prefix: '/api' });
   await app.register(webchatPublicRoutes(routeDeps), { prefix: '/api' });

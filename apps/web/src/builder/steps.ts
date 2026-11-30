@@ -197,6 +197,8 @@ export function ruleText(r: ConditionRule): string {
       return `between ${r.from}:00 and ${r.to}:00`;
     case 'follows':
       return r.op === 'yes' ? 'follows you' : 'doesn’t follow you';
+    case 'tapped_link':
+      return r.op === 'yes' ? 'tapped a link' : 'hasn’t tapped a link';
   }
 }
 

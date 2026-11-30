@@ -89,6 +89,11 @@ export const conditionRule = z.discriminatedUnion('subject', [
    * button; until then it counts as not following.
    */
   z.object({ subject: z.literal('follows'), op: z.enum(['yes', 'no']) }),
+  /**
+   * Whether they've tapped a link button this run sent them: since the automation started, or
+   * since they last tapped one of its buttons (a tap carries on in a new run).
+   */
+  z.object({ subject: z.literal('tapped_link'), op: z.enum(['yes', 'no']) }),
 ]);
 
 export const action = z.discriminatedUnion('type', [

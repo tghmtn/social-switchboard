@@ -80,6 +80,8 @@ export type SimMessage = {
         payloads: Record<string, string>;
         privateReplyTo?: string;
         publicReplyTo?: string;
+        /** Where each link button goes first, which counts the tap; keyed by button id. */
+        links?: Record<string, string>;
       };
   error: string | null;
   createdAt: string;

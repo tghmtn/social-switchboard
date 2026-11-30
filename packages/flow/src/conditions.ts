@@ -3,14 +3,20 @@ import type { ConditionRule, NodeOf } from './schema';
 import { fieldText } from './template';
 import { zonedParts } from './time';
 
-export type ConditionContext = { contact: ContactSnapshot; now: Date; timeZone: string };
+export type ConditionContext = {
+  contact: ContactSnapshot;
+  now: Date;
+  timeZone: string;
+  /** Whether they've tapped a link button this run sent them. */
+  tappedLink?: boolean;
+};
 
 const lower = (s: string) => s.trim().toLowerCase();
 const toNumber = (s: string) => (s.trim() === '' ? Number.NaN : Number(s));
 
 export function evaluateRule(
   rule: ConditionRule,
-  { contact, now, timeZone }: ConditionContext,
+  { contact, now, timeZone, tappedLink }: ConditionContext,
 ): boolean {
   switch (rule.subject) {
     case 'tag': {
@@ -51,6 +57,8 @@ export function evaluateRule(
     }
     case 'follows':
       return (contact.followsUs === true) === (rule.op === 'yes');
+    case 'tapped_link':
+      return (tappedLink === true) === (rule.op === 'yes');
   }
 }
 

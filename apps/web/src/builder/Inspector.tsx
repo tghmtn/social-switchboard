@@ -669,6 +669,7 @@ function defaultRule(subject: ConditionRule['subject']): ConditionRule {
     case 'hour':
       return { subject, op: 'between', from: 9, to: 17 };
     case 'follows':
+    case 'tapped_link':
       return { subject, op: 'yes' };
   }
 }
@@ -695,6 +696,7 @@ function RuleEditor({
         <option value="weekday">Day of week</option>
         <option value="hour">Time of day</option>
         <option value="follows">Follows you</option>
+        <option value="tapped_link">Tapped a link</option>
       </Select>
       {rule.subject === 'tag' && (
         <div className="grid grid-cols-2 gap-2">
@@ -778,6 +780,23 @@ function RuleEditor({
           <p className="text-[13px] text-muted">
             On Instagram. Instagram only says once they’ve messaged you or tapped a button, so right
             after a comment this reads “don’t follow” until they tap. Checked fresh every time.
+          </p>
+        </>
+      )}
+      {rule.subject === 'tapped_link' && (
+        <>
+          <Select
+            label="They"
+            value={rule.op}
+            onChange={(e) => onChange({ ...rule, op: e.target.value as 'yes' | 'no' })}
+          >
+            <option value="yes">tapped a link</option>
+            <option value="no">haven’t tapped a link</option>
+          </Select>
+          <p className="text-[13px] text-muted">
+            A link button this automation sent them, since it started or since they last tapped one
+            of its buttons. Put a Wait before this so they have time to tap. Links to Instagram or
+            Facebook aren’t counted.
           </p>
         </>
       )}

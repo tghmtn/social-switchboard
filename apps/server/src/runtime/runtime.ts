@@ -17,6 +17,7 @@ import {
   flows,
   flowVersions,
   type InboundStory,
+  linkTaps,
   messages,
   runSteps,
   runs,
@@ -35,6 +36,7 @@ import {
   removeTag,
   saveFields,
 } from './contacts';
+import { withTrackedLinks } from './links';
 
 // The host side of the engine: finds or creates the contact, routes each inbound event to the
 // waiting run or a trigger, persists what the engine decided, and delivers queued messages
@@ -44,6 +46,11 @@ export type RuntimeDeps = {
   db: Db;
   channels: ChannelRegistry;
   now?: () => Date;
+  /**
+   * This install's public address. Link buttons go through it on the way, which counts the tap
+   * (see links.ts); without it they go straight to the link.
+   */
+  linkBase?: string;
   log?: (msg: string, fields?: Record<string, unknown>) => void;
   /** Push notifications (best effort; see notify.ts). */
   notify?: (n: Notice) => void;
@@ -600,7 +607,7 @@ export async function deliver(deps: RuntimeDeps, ids: string[]) {
             externalId: identity.externalId,
             accountRef: identity.accountRef,
           },
-          m.content,
+          deps.linkBase ? withTrackedLinks(m.content, m.id, deps.linkBase) : m.content,
         )
         .catch((err: unknown) => ({
           status: 'failed' as const,
@@ -772,10 +779,16 @@ async function step(ctx: Ctx, run: RunRow, event: EngineEvent) {
   const version = await loadVersion(ctx.tx, ctx.workspaceId, run.flowVersionId);
   if (!version) return false;
   const snapshot = await loadSnapshot(ctx.tx, ctx.contactId, run.channel);
+  const [tap] = await ctx.tx
+    .select({ id: linkTaps.id })
+    .from(linkTaps)
+    .where(eq(linkTaps.runId, run.id))
+    .limit(1);
   const result = advance(version.graph, run.state, event, {
     contact: snapshot,
     now: ctx.now,
     timeZone: ctx.timeZone,
+    tappedLink: !!tap,
   });
   if (!result.handled) return false;
   await ctx.tx.update(runs).set(runColumns(result.state, ctx.now)).where(eq(runs.id, run.id));

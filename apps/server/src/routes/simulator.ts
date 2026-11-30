@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { RouteDeps, SessionUser } from '../app';
 import { contactIdentities, contacts, flows, flowVersions, messages, runs } from '../db/schema';
 import { findOrCreateContact, loadSnapshot } from '../runtime/contacts';
+import { linkPath, trackable } from '../runtime/links';
 import { type Inbound, receive, receiveComment, startFlow, wake } from '../runtime/runtime';
 import { notFound, requireWorkspace, who } from './guard';
 
@@ -87,7 +88,23 @@ export const simulatorRoutes =
           followsUs: snapshot.followsUs === true,
           automationPausedAt: row?.pausedAt ?? null,
         },
-        messages: transcript,
+        // Its link buttons count taps too, so a "tapped a link" check can be tried here: `links`
+        // says where each one goes first (this site, so relative), next to the real link.
+        messages: transcript.map((m) =>
+          m.content.kind === 'out'
+            ? {
+                ...m,
+                content: {
+                  ...m.content,
+                  links: Object.fromEntries(
+                    m.content.message.buttons.flatMap((b) =>
+                      b.kind === 'url' && trackable(b.url) ? [[b.id, linkPath(m.id, b.id)]] : [],
+                    ),
+                  ),
+                },
+              }
+            : m,
+        ),
         runs: recentRuns,
       };
     };

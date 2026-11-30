@@ -10,6 +10,7 @@ import {
   type WebchatSettings,
   workspaces,
 } from '../db/schema';
+import { withTrackedLinks } from '../runtime/links';
 import { receive } from '../runtime/runtime';
 import { notFound, requireAdmin, requireWorkspace, who } from './guard';
 
@@ -28,9 +29,11 @@ const token = z.string().regex(/^[A-Za-z0-9_-]{32,128}$/);
 const after = z.number().int().min(0).default(0);
 
 /** What the visitor's chat window may show of a message: no internal payloads or teammate ids. */
-function visible(content: unknown, direction: 'in' | 'out') {
+function visible(id: string, content: unknown, direction: 'in' | 'out', linkBase?: string) {
   if (direction === 'in') return { text: (content as { text?: string }).text ?? '' };
-  const { message } = content as OutboundContent;
+  const { message } = linkBase
+    ? withTrackedLinks(content as OutboundContent, id, linkBase)
+    : (content as OutboundContent);
   return {
     parts: message.parts,
     buttons: message.buttons.map((b) =>
@@ -120,6 +123,7 @@ export const webchatPublicRoutes =
       if (!contactId) return [];
       const rows = await db
         .select({
+          id: messages.id,
           seq: messages.seq,
           direction: messages.direction,
           status: messages.status,
@@ -141,7 +145,7 @@ export const webchatPublicRoutes =
         .map((m) => ({
           seq: m.seq,
           from: m.direction === 'in' ? ('visitor' as const) : ('us' as const),
-          ...visible(m.content, m.direction),
+          ...visible(m.id, m.content, m.direction, runtime.linkBase),
           at: m.at,
         }));
     };

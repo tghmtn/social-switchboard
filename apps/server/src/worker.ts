@@ -17,6 +17,7 @@ const { db, pool } = createDb(config.databaseUrl);
 const runtime: RuntimeDeps = {
   db,
   channels: allChannels(db, config.appSecret),
+  linkBase: config.publicUrl,
   log,
   notify: notifier({ db, appSecret: config.appSecret, publicUrl: config.publicUrl, log }),
   aiTurn: aiStepper({ db, appSecret: config.appSecret, log }),

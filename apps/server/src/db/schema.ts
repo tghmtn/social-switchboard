@@ -533,6 +533,23 @@ export const messages = pgTable(
   ],
 );
 
+/** A link button someone tapped, counted on the way to the link (routes/links.ts). */
+export const linkTaps = pgTable(
+  'link_taps',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: workspaceId(),
+    messageId: uuid('message_id')
+      .notNull()
+      .references(() => messages.id, { onDelete: 'cascade' }),
+    buttonId: text('button_id').notNull(),
+    /** The run that sent it, so a "tapped a link" check can ask about just that run. */
+    runId: uuid('run_id').references(() => runs.id, { onDelete: 'set null' }),
+    createdAt: createdAt(),
+  },
+  (t) => [index('link_taps_message_idx').on(t.messageId), index('link_taps_run_idx').on(t.runId)],
+);
+
 // ---------------------------------------------------------------- compliance
 
 /** Data-deletion requests from Meta's callback, so the person can check the status page. */

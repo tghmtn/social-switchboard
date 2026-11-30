@@ -315,7 +315,7 @@ function Bubble({
       </div>
     );
   }
-  const { message, payloads, privateReplyTo, publicReplyTo } = m.content;
+  const { message, payloads, privateReplyTo, publicReplyTo, links } = m.content;
   return (
     <div className="grid max-w-[85%] gap-2">
       <div className={`bubble bubble-bot max-w-none ${publicReplyTo ? 'border-dashed' : ''}`}>
@@ -352,7 +352,7 @@ function Bubble({
               b.kind === 'url' ? (
                 <a
                   key={b.id}
-                  href={b.url}
+                  href={links?.[b.id] ?? b.url}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn btn-sm w-full"

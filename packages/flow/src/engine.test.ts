@@ -304,6 +304,53 @@ describe('branching', () => {
   });
 });
 
+describe('a nudge when they haven’t tapped the link', () => {
+  const g = graph({
+    nodes: [
+      { id: 's', type: 'start' },
+      {
+        id: 'links',
+        type: 'message',
+        data: {
+          ...text('Here you go'),
+          buttons: [{ id: 'b', kind: 'url', label: 'Shop', url: 'https://example.com' }],
+        },
+      },
+      { id: 'd', type: 'delay', data: { mode: 'duration', amount: 1, unit: 'hours' } },
+      {
+        id: 'tapped',
+        type: 'condition',
+        data: {
+          cases: [{ id: 'no', match: 'all', rules: [{ subject: 'tapped_link', op: 'no' }] }],
+        },
+      },
+      { id: 'nudge', type: 'message', data: text('Still curious? Tap the link ⬆️') },
+    ],
+    edges: [
+      e('s', 'next', 'links'),
+      e('links', 'next', 'd'),
+      e('d', 'next', 'tapped'),
+      e('tapped', 'no', 'nudge'),
+    ],
+  });
+  const wakeUp = (tappedLink?: boolean) => {
+    const started = advance(g, null, { type: 'start' }, ctx());
+    const token = started.state.wait?.token ?? '';
+    return advance(g, started.state, { type: 'wake', token }, ctx({ tappedLink }));
+  };
+
+  it('nudges someone who hasn’t tapped', () => {
+    expect(sends(wakeUp(false).effects)).toEqual(['Still curious? Tap the link ⬆️']);
+    expect(sends(wakeUp().effects)).toEqual(['Still curious? Tap the link ⬆️']);
+  });
+
+  it('leaves someone who tapped alone', () => {
+    const r = wakeUp(true);
+    expect(sends(r.effects)).toEqual([]);
+    expect(r.state.status).toBe('completed');
+  });
+});
+
 describe('delays', () => {
   it('waits for the duration, then continues on wake', () => {
     const g = graph({

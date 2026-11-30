@@ -94,6 +94,11 @@ export type AdvanceContext = {
   now: Date;
   /** IANA zone used for time conditions and "until HH:MM" delays. */
   timeZone: string;
+  /**
+   * Whether they've tapped a link button this run sent them. The host knows: links go through it
+   * on the way, which counts the tap.
+   */
+  tappedLink?: boolean;
   random?: () => number;
   newToken?: () => string;
 };
@@ -342,7 +347,12 @@ class Runner {
             until: this.inHours(node.data.timeoutHours),
           });
         case 'condition': {
-          const ctx = { contact: this.contact, now: this.ctx.now, timeZone: this.ctx.timeZone };
+          const ctx = {
+            contact: this.contact,
+            now: this.ctx.now,
+            timeZone: this.ctx.timeZone,
+            tappedLink: this.ctx.tappedLink,
+          };
           const match = node.data.cases.find((c) => evaluateCase(c, ctx));
           current = this.g.next(node.id, match ? match.id : 'else');
           break;
