@@ -251,7 +251,7 @@ export function Inbox() {
 
       <main className={`min-h-0 min-w-0 flex-col lg:flex ${id ? 'flex' : 'hidden'}`}>
         {id ? (
-          <Conversation key={id} id={id} onChange={() => void list.reload()} />
+          <Conversation key={id} id={id} onChange={list.reload} />
         ) : (
           <div className="grid flex-1 place-items-center p-8">
             <EmptyState
@@ -273,16 +273,26 @@ function Conversation({ id, onChange }: { id: string; onChange: () => void }) {
   const location = useLocation();
   const end = useRef<HTMLDivElement>(null);
   const lastSeq = data?.messages.at(-1)?.seq;
+  // Read through a ref: marking read reloads the list, which must not count as a new message.
+  const changed = useRef(onChange);
+  changed.current = onChange;
 
-  // New messages: scroll to them and mark them read.
+  // New messages: scroll to them and mark them read. Only when one arrives, so you can scroll up.
   useEffect(() => {
     if (lastSeq === undefined) return;
     end.current?.scrollIntoView({ block: 'end' });
     if (document.visibilityState === 'visible')
-      void api(`/inbox/${id}/read`, {}).then(onChange, () => {});
-  }, [lastSeq, id, onChange]);
+      void api(`/inbox/${id}/read`, {}).then(
+        () => changed.current(),
+        () => {},
+      );
+  }, [lastSeq, id]);
 
-  if (error) return <p className="p-6 font-bold text-danger">This conversation doesn’t exist.</p>;
+  // A check every few seconds may fail now and then; keep showing what's loaded.
+  if (!data && error instanceof ApiError && error.status === 404)
+    return <p className="p-6 font-bold text-danger">This conversation doesn’t exist.</p>;
+  if (!data && error)
+    return <p className="p-6 font-bold text-danger">Couldn’t load this conversation. Retrying…</p>;
   if (!data) return <p className="p-6 text-muted">Loading…</p>;
   const c = data.contact;
   const name = contactName({
