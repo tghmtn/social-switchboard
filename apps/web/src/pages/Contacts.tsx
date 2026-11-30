@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { avatarUrl, type ContactRow, type Tag, useApi } from '../api';
+import { type AccountRef, avatarUrl, type ContactRow, type Tag, useApi } from '../api';
+import { AccountChip } from '../components/AccountChip';
 import { Avatar, EmptyState, PageHeader, timeAgo } from '../ui';
 import { Page } from './Shell';
 
@@ -22,16 +23,23 @@ export function Contacts() {
   const [params, setParams] = useSearchParams();
   const q = params.get('q') ?? '';
   const tag = params.get('tag') ?? '';
+  const account = params.get('account') ?? '';
   const offset = Number(params.get('offset') ?? 0);
   const [search, setSearch] = useState(q);
   const tags = useApi<{ tags: Tag[] }>('/tags');
   const query = new URLSearchParams({
     ...(q && { q }),
     ...(tag && { tag }),
+    ...(account && { account }),
     limit: String(PAGE),
     offset: String(offset),
   });
-  const { data, loading } = useApi<{ contacts: ContactRow[]; total: number }>(`/contacts?${query}`);
+  const { data, loading } = useApi<{
+    contacts: ContactRow[];
+    total: number;
+    accounts: AccountRef[];
+  }>(`/contacts?${query}`);
+  const accounts = data?.accounts ?? [];
 
   // Search as you type, but only after a short pause.
   useEffect(() => {
@@ -50,17 +58,18 @@ export function Contacts() {
     return () => clearTimeout(t);
   }, [search, q, setParams]);
 
-  const setTag = (value: string) =>
+  /** Sets the tag or account filter in the address, back to the first page. */
+  const setFilter = (key: 'tag' | 'account', value: string) =>
     setParams((p) => {
       const next = new URLSearchParams(p);
-      if (value) next.set('tag', value);
-      else next.delete('tag');
+      if (value) next.set(key, value);
+      else next.delete(key);
       next.delete('offset');
       return next;
     });
 
   const total = data?.total ?? 0;
-  const filtered = Boolean(q || tag);
+  const filtered = Boolean(q || tag || account);
 
   return (
     <Page>
@@ -100,7 +109,7 @@ export function Contacts() {
             id="contact-tag"
             className="input"
             value={tag}
-            onChange={(e) => setTag(e.target.value)}
+            onChange={(e) => setFilter('tag', e.target.value)}
           >
             <option value="">All tags</option>
             {tags.data?.tags.map((t) => (
@@ -110,6 +119,26 @@ export function Contacts() {
             ))}
           </select>
         </div>
+        {(accounts.length > 0 || account) && (
+          <div className="w-full sm:w-56">
+            <label htmlFor="contact-account" className="sr-only">
+              Filter by account
+            </label>
+            <select
+              id="contact-account"
+              className="input"
+              value={account}
+              onChange={(e) => setFilter('account', e.target.value)}
+            >
+              <option value="">All accounts</option>
+              {accounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
       {!loading && total === 0 ? (
@@ -150,8 +179,9 @@ export function Contacts() {
                         .filter(Boolean)
                         .join(' · ') || 'No details yet'}
                     </span>
-                    {(c.tags.length > 0 || c.automationPausedAt) && (
+                    {(c.tags.length > 0 || c.automationPausedAt || c.account) && (
                       <span className="flex flex-wrap gap-1 pt-0.5">
+                        {c.account && <AccountChip account={c.account} />}
                         {c.automationPausedAt && (
                           <span className="chip chip-orange px-1.5 py-0">
                             {c.automationResumeAt ? 'You replied' : 'Needs a person'}
@@ -216,7 +246,12 @@ export function Contacts() {
                         )}
                       </div>
                     </td>
-                    <td className="px-4 py-3 text-[13px] capitalize">{c.channels.join(', ')}</td>
+                    <td className="px-4 py-3 text-[13px]">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {c.account && <AccountChip account={c.account} />}
+                        <span className="capitalize">{c.channels.join(', ')}</span>
+                      </div>
+                    </td>
                     <td className="px-4 py-3 text-right text-[13px] text-muted">
                       {timeAgo(c.lastSeenAt)}
                     </td>

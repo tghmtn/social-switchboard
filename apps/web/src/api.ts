@@ -109,6 +109,9 @@ export type SimState = {
   runs: SimRun[];
 };
 
+/** One of your connected accounts (an Instagram account or a Facebook Page), by its Meta id. */
+export type AccountRef = { id: string; channel: string; name: string };
+
 export type ContactRow = {
   id: string;
   firstName: string | null;
@@ -120,6 +123,8 @@ export type ContactRow = {
   avatarVersion: number | null;
   tags: string[];
   channels: string[];
+  /** The account of yours they talk to, when you have more than one. */
+  account: AccountRef | null;
   automationPausedAt: string | null;
   /** Set when a person replied in the channel's app: the pause ends by itself then. */
   automationResumeAt: string | null;
@@ -249,8 +254,8 @@ export type InboxConversation = {
   email: string | null;
   username: string | null;
   channel: string | null;
-  /** The account of ours they talk to (an Instagram username, a Page's name), when there's more than one. */
-  account: string | null;
+  /** The account of yours they talk to, when you have more than one. */
+  account: AccountRef | null;
   avatarVersion: number | null;
   status: 'open' | 'closed';
   assignedUserId: string | null;
@@ -268,7 +273,7 @@ export type InboxList = {
   conversations: InboxConversation[];
   counts: Record<InboxView, number>;
   /** The connected accounts, for filtering: empty unless there's more than one. */
-  accounts: { id: string; channel: string; name: string }[];
+  accounts: AccountRef[];
 };
 type MessagePart =
   | { type: 'text'; text: string }
@@ -334,8 +339,8 @@ export type InboxDetail = {
     channel: string;
     username: string | null;
     followsUs: boolean | null;
-    /** The account of ours they talk to, when there's more than one. */
-    account: string | null;
+    /** The account of yours they talk to, when you have more than one. */
+    account: AccountRef | null;
   }[];
   /** Instagram replies are allowed until then (24 hours after their last DM). */
   replyWindowEndsAt: string | null;

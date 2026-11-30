@@ -12,6 +12,7 @@ import type { Config } from './config';
 import type { Db } from './db/client';
 import { workspaceMembers, workspaces } from './db/schema';
 import { notifier } from './notify';
+import { accountRoutes } from './routes/accounts';
 import { assistantRoutes } from './routes/assistant';
 import { authRoutes } from './routes/auth';
 import { contactRoutes } from './routes/contacts';
@@ -140,6 +141,7 @@ export async function buildApp(deps: AppDeps, logger: FastifyServerOptions['logg
   await app.register(webchatPublicRoutes(routeDeps), { prefix: '/api' });
   for (const routes of [
     contactRoutes,
+    accountRoutes,
     libraryRoutes,
     flowRoutes,
     simulatorRoutes,

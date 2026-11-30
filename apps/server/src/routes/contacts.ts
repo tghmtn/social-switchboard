@@ -23,6 +23,7 @@ import {
   removeTag,
   saveFields,
 } from '../runtime/contacts';
+import { accountNamer } from './accounts';
 import { notFound, requireWorkspace, who } from './guard';
 
 // Drizzle renders a column inside a select-list sql`` as a bare "id" when the query has one
@@ -33,6 +34,10 @@ const tagsOf = sql<string[]>`coalesce((
   where ct.contact_id = ${CONTACT_ID}), '{}')`;
 const channelsOf = sql<string[]>`coalesce((
   select array_agg(distinct ci.channel) from contact_identities ci where ci.contact_id = ${CONTACT_ID}), '{}')`;
+/** The connected account they talk to (an Instagram account's or a Page's id). */
+const accountRefOf = sql<string | null>`(
+  select ci.account_ref from contact_identities ci
+  where ci.contact_id = ${CONTACT_ID} and ci.account_ref is not null limit 1)`;
 const usernameOf = sql<string | null>`(
   select ci.username from contact_identities ci where ci.contact_id = ${CONTACT_ID} and ci.username is not null limit 1)`;
 /** Changes when the picture does, so the browser can cache /contacts/:id/avatar?v= for good. */
@@ -44,6 +49,8 @@ const avatarVersionOf = sql<number | null>`(
 const listQuery = z.object({
   q: z.string().trim().max(200).optional(),
   tag: z.string().trim().max(50).optional(),
+  /** A connected account's id: only the people who talk to it. */
+  account: z.string().trim().min(1).max(100).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
   offset: z.coerce.number().int().min(0).default(0),
 });
@@ -74,7 +81,7 @@ export const contactRoutes =
   async (app) => {
     app.addHook('preHandler', requireWorkspace);
 
-    const filters = (workspaceId: string, q?: string, tag?: string) => {
+    const filters = (workspaceId: string, q?: string, tag?: string, account?: string) => {
       const where = [eq(contacts.workspaceId, workspaceId)];
       if (q) {
         const like = `%${likeEscape(q)}%`;
@@ -87,14 +94,18 @@ export const contactRoutes =
         where.push(sql`exists (select 1 from contact_tags ct join tags t on t.id = ct.tag_id
           where ct.contact_id = ${CONTACT_ID} and lower(t.name) = lower(${tag}))`);
       }
+      if (account) {
+        where.push(sql`exists (select 1 from contact_identities ci
+          where ci.contact_id = ${CONTACT_ID} and ci.account_ref = ${account})`);
+      }
       return and(...where);
     };
 
     app.get('/contacts', async (req) => {
       const { workspace } = who(req);
       const query = listQuery.parse(req.query);
-      const where = filters(workspace.id, query.q, query.tag);
-      const [rows, [total]] = await Promise.all([
+      const where = filters(workspace.id, query.q, query.tag, query.account);
+      const [rows, [total], named] = await Promise.all([
         db
           .select({
             id: contacts.id,
@@ -106,6 +117,7 @@ export const contactRoutes =
             avatarVersion: avatarVersionOf,
             tags: tagsOf,
             channels: channelsOf,
+            accountRef: accountRefOf,
             automationPausedAt: contacts.automationPausedAt,
             automationResumeAt: contacts.automationResumeAt,
             lastSeenAt: contacts.lastSeenAt,
@@ -117,8 +129,14 @@ export const contactRoutes =
           .limit(query.limit)
           .offset(query.offset),
         db.select({ n: count() }).from(contacts).where(where),
+        accountNamer(db, workspace.id),
       ]);
-      return { contacts: rows, total: total?.n ?? 0 };
+      return {
+        contacts: rows.map(({ accountRef, ...c }) => ({ ...c, account: named.of(accountRef) })),
+        total: total?.n ?? 0,
+        /** For filtering by account: only when there's more than one. */
+        accounts: named.accounts,
+      };
     });
 
     /** Their profile picture, kept from the channel. Cached for good: the URL carries ?v=. */

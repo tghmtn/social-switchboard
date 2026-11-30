@@ -155,12 +155,13 @@ describe.skipIf(!databaseUrl)('inbox basics', () => {
     expect((await call(owner, 'GET', '/api/inbox?channel=tiktok')).status).toBe(400);
   });
 
-  it('names the account each conversation is with, once there is more than one', async () => {
-    const account = (igUserId: string, username: string) =>
+  it('names the account each conversation and contact is with, once there is more than one', async () => {
+    const account = (igUserId: string, username: string, profilePictureUrl?: string) =>
       db.insert(schema.instagramAccounts).values({
         workspaceId,
         igUserId,
         username,
+        profilePictureUrl,
         accessTokenEnc: 'not-a-real-token',
       });
     const to = (externalId: string, accountRef: string) =>
@@ -168,12 +169,14 @@ describe.skipIf(!databaseUrl)('inbox basics', () => {
         { db, channels: defaultChannels() },
         { workspaceId, channel: 'instagram', externalId, text: 'Hi!', accountRef },
       );
+    type Account = { id: string; channel: string; name: string };
     type Named = {
-      conversations: { contactId: string; account: string | null }[];
+      conversations: { contactId: string; account: Account | null }[];
       counts: Record<string, number>;
-      accounts: { id: string; channel: string; name: string }[];
+      accounts: Account[];
     };
-    type Detail = { identities: { account: string | null }[] };
+    type Detail = { identities: { account: Account | null }[] };
+    type People = { contacts: { id: string; account: Account | null }[]; accounts: Account[] };
 
     await account('ig-shop-1', 'mug_shop');
     const { contactId: first } = await to('fan-1', 'ig-shop-1');
@@ -182,11 +185,24 @@ describe.skipIf(!databaseUrl)('inbox basics', () => {
     expect(alone.body.conversations[0]?.account).toBeNull();
     expect(alone.body.accounts).toEqual([]);
 
-    await account('ig-shop-2', 'bowl_shop');
+    expect(
+      (await call<People>(owner, 'GET', '/api/contacts')).body.contacts[0]?.account,
+    ).toBeNull();
+
+    // A picture link Meta says lasts another day: the account's picture goes straight there.
+    const oe = Math.floor(Date.now() / 1000 + 86_400).toString(16);
+    await account('ig-shop-2', 'bowl_shop', `https://scontent.example.test/bowl.jpg?oe=${oe}`);
     const { contactId: second } = await to('fan-2', 'ig-shop-2');
     const both = await call<Named>(owner, 'GET', '/api/inbox');
-    const named = Object.fromEntries(both.body.conversations.map((c) => [c.contactId, c.account]));
+    const named = Object.fromEntries(
+      both.body.conversations.map((c) => [c.contactId, c.account?.name]),
+    );
     expect(named).toEqual({ [first]: 'mug_shop', [second]: 'bowl_shop' });
+    expect(both.body.conversations.find((c) => c.contactId === second)?.account).toEqual({
+      id: 'ig-shop-2',
+      channel: 'instagram',
+      name: 'bowl_shop',
+    });
     expect(both.body.accounts.map((a) => a.name).sort()).toEqual(['bowl_shop', 'mug_shop']);
 
     const one = await call<Named>(owner, 'GET', '/api/inbox?account=ig-shop-2');
@@ -194,7 +210,28 @@ describe.skipIf(!databaseUrl)('inbox basics', () => {
     expect(one.body.counts.all).toBe(1);
 
     const detail = await call<Detail>(owner, 'GET', `/api/inbox/${second}`);
-    expect(detail.body.identities[0]?.account).toBe('bowl_shop');
+    expect(detail.body.identities[0]?.account?.name).toBe('bowl_shop');
+
+    // Contacts: the same names, and the same filter.
+    const people = await call<People>(owner, 'GET', '/api/contacts');
+    expect(Object.fromEntries(people.body.contacts.map((c) => [c.id, c.account?.name]))).toEqual({
+      [first]: 'mug_shop',
+      [second]: 'bowl_shop',
+    });
+    expect(people.body.accounts).toHaveLength(2);
+    const theirs = await call<People>(owner, 'GET', '/api/contacts?account=ig-shop-1');
+    expect(theirs.body.contacts.map((c) => c.id)).toEqual([first]);
+
+    const picture = await app.inject({
+      method: 'GET',
+      url: '/api/accounts/ig-shop-2/picture',
+      cookies: owner,
+    });
+    expect(picture.statusCode).toBe(302);
+    expect(picture.headers.location).toBe(`https://scontent.example.test/bowl.jpg?oe=${oe}`);
+    // No saved picture and no working token to ask Meta with: the chip shows the logo instead.
+    expect((await call(owner, 'GET', '/api/accounts/ig-shop-1/picture')).status).toBe(404);
+    expect((await call(owner, 'GET', '/api/accounts/someone-else/picture')).status).toBe(404);
   });
 
   it('snoozes a conversation until a time, or until they write', async () => {

@@ -22,6 +22,7 @@ import {
   type Tag,
   useApi,
 } from '../api';
+import { AccountChip } from '../components/AccountChip';
 import { Icon } from '../components/Icon';
 import { pushSupported, turnOnHere } from '../push';
 import { Avatar, EmptyState, FormError, timeAgo } from '../ui';
@@ -47,17 +48,6 @@ const CHANNELS = [
   { id: 'webchat', label: 'Web chat' },
 ];
 const CHANNEL_ICONS = { instagram: InstagramLogo, facebook: FacebookLogo, webchat: ChatCircleDots };
-
-/** Which of your accounts a conversation is with, shown once you have more than one. */
-function AccountChip({ name, channel }: { name: string; channel?: string | null }) {
-  const icon = CHANNEL_ICONS[channel as keyof typeof CHANNEL_ICONS] ?? InstagramLogo;
-  return (
-    <span className="chip label-chip gap-1 px-1.5 py-0" title={`With your account ${name}`}>
-      <Icon icon={icon} size={12} />
-      {name}
-    </span>
-  );
-}
 
 /** Calls reload every `ms` while the page is visible. */
 function usePolling(reload: () => unknown, ms: number) {
@@ -252,7 +242,7 @@ export function Inbox() {
                       {c.last.text}
                     </span>
                     <span className="flex flex-wrap gap-1.5">
-                      {c.account && <AccountChip name={c.account} channel={c.channel} />}
+                      {c.account && <AccountChip account={c.account} />}
                       {c.unread > 0 && (
                         <span className="chip chip-lime px-1.5 py-0">{c.unread} new</span>
                       )}
@@ -374,7 +364,7 @@ function Conversation({ id, onChange }: { id: string; onChange: () => void }) {
                 {via?.username ? `@${via.username}` : channelName}
                 {ig?.followsUs ? ' · follows you' : ''}
               </span>
-              {via?.account && <AccountChip name={via.account} channel={via.channel} />}
+              {via?.account && <AccountChip account={via.account} />}
             </p>
           </div>
           <div className="hidden items-center gap-2 sm:flex">
@@ -444,7 +434,7 @@ function Conversation({ id, onChange }: { id: string; onChange: () => void }) {
       <Composer
         id={id}
         channel={channelName}
-        account={via?.account ?? null}
+        account={via?.account?.name ?? null}
         contact={c}
         windowEndsAt={data.replyWindowEndsAt}
         alwaysOpen={data.alwaysOpen}

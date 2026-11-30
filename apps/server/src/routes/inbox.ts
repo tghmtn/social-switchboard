@@ -9,9 +9,7 @@ import {
   contactIdentities,
   contacts,
   conversationReads,
-  facebookPages,
   type InboundAttachment,
-  instagramAccounts,
   messages,
   users,
   workspaceMembers,
@@ -20,6 +18,7 @@ import {
 import { attachmentLine } from '../instagram/attachments';
 import { loadSnapshot, lockContact, pauseForPerson, recordEvent } from '../runtime/contacts';
 import { deliver } from '../runtime/runtime';
+import { accountNamer } from './accounts';
 import { notFound, requireWorkspace, who } from './guard';
 
 // The inbox: every conversation on the real channels (the simulator stays out), newest first,
@@ -91,38 +90,6 @@ export const inboxRoutes =
   async (app) => {
     app.addHook('preHandler', requireWorkspace);
 
-    /** The workspace's connected accounts by the id their conversations carry (account_ref). */
-    const accountsOf = async (workspaceId: string) => {
-      const [instagram, facebook] = await Promise.all([
-        db
-          .select({ id: instagramAccounts.igUserId, name: instagramAccounts.username })
-          .from(instagramAccounts)
-          .where(eq(instagramAccounts.workspaceId, workspaceId)),
-        db
-          .select({ id: facebookPages.pageId, name: facebookPages.name })
-          .from(facebookPages)
-          .where(eq(facebookPages.workspaceId, workspaceId)),
-      ]);
-      return [
-        ...instagram.map((a) => ({ id: a.id, channel: 'instagram', name: a.name ?? 'Instagram' })),
-        ...facebook.map((p) => ({
-          id: p.id,
-          channel: 'facebook',
-          name: p.name ?? 'Facebook Page',
-        })),
-      ];
-    };
-    /** Which account a conversation is with, named only once there's more than one to tell apart. */
-    const namer = async (workspaceId: string) => {
-      const accounts = await accountsOf(workspaceId);
-      const names = new Map(accounts.map((a) => [a.id, a.name]));
-      return {
-        accounts,
-        name: (ref: string | null) =>
-          accounts.length > 1 && ref ? (names.get(ref) ?? null) : null,
-      };
-    };
-
     /**
      * The latest real-channel message per contact, with unread counts for this teammate. Snoozed
      * means hidden until a time that hasn't come; once it has, the conversation sorts as if it
@@ -193,7 +160,7 @@ export const inboxRoutes =
         })
         .parse(req.query);
       const base = conversations(workspace.id, user.id);
-      const accounts = await namer(workspace.id);
+      const accounts = await accountNamer(db, workspace.id);
       const like = q.q ? `%${q.q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%` : undefined;
       const search = like
         ? sql`(coalesce(first_name, '') || ' ' || coalesce(last_name, '') || ' ' ||
@@ -226,7 +193,7 @@ export const inboxRoutes =
           username: r.username,
           channel: r.channel,
           /** The account of ours they talk to, when there's more than one. */
-          account: accounts.name(r.account_ref),
+          account: accounts.of(r.account_ref),
           avatarVersion: r.avatar_version === null ? null : Number(r.avatar_version),
           status: r.conversation_status,
           assignedUserId: r.assigned_user_id,
@@ -247,7 +214,7 @@ export const inboxRoutes =
         })),
         counts: counts.rows[0],
         /** For filtering by account: only when there's more than one. */
-        accounts: accounts.accounts.length > 1 ? accounts.accounts : [],
+        accounts: accounts.accounts,
       };
     });
 
@@ -312,12 +279,12 @@ export const inboxRoutes =
         }>(sql`select floor(extract(epoch from updated_at))::bigint as v
           from contact_avatars where contact_id = ${id}`),
         db.transaction((tx) => loadSnapshot(tx, id, 'inbox')),
-        namer(workspace.id),
+        accountNamer(db, workspace.id),
       ]);
       // Which of our accounts each identity talks to, by name (when there's more than one).
       const identities = found.map(({ accountRef, ...i }) => ({
         ...i,
-        account: accounts.name(accountRef),
+        account: accounts.of(accountRef),
       }));
       const names = new Map(
         team.map((u) => [u.id, [u.firstName, u.lastName].filter(Boolean).join(' ') || u.email]),
