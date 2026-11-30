@@ -194,7 +194,19 @@ export const instagramPublicRoutes =
         signatureMatches(raw, typeof signature === 'string' ? signature : undefined, s.secret),
       );
       if (matched.length === 0) {
-        req.log.warn('instagram webhook with a bad signature');
+        // Which accounts and fields it was about, so a Meta app with an old or missing secret is
+        // easy to spot. Ids only: the payload itself stays unread.
+        const body = req.body as { object?: string; entry?: Record<string, unknown>[] } | undefined;
+        req.log.warn(
+          {
+            object: body?.object,
+            entries: (body?.entry ?? []).map((e) => ({
+              id: e.id,
+              kinds: Object.keys(e).filter((k) => k !== 'id' && k !== 'time'),
+            })),
+          },
+          'instagram webhook with a bad signature',
+        );
         return reply.code(401).send({ error: 'bad_signature' });
       }
       await db.insert(webhookEvents).values({ source: 'instagram', payload: req.body });
