@@ -173,7 +173,7 @@ export function Contacts() {
                         {c.account && <AccountChip account={c.account} />}
                         {c.automationPausedAt && (
                           <span className="chip chip-orange px-1.5 py-0">
-                            {c.automationResumeAt ? 'You replied' : 'Needs a person'}
+                            {c.automationResumeAt ? 'You replied' : 'Handed off'}
                           </span>
                         )}
                         {c.tags.slice(0, 3).map((t) => (
@@ -217,7 +217,7 @@ export function Contacts() {
                         <span className="truncate">{contactName(c)}</span>
                         {c.automationPausedAt && (
                           <span className="chip chip-orange">
-                            {c.automationResumeAt ? 'You replied' : 'Needs a person'}
+                            {c.automationResumeAt ? 'You replied' : 'Handed off'}
                           </span>
                         )}
                       </Link>

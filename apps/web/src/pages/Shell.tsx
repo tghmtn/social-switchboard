@@ -48,7 +48,7 @@ export function Shell({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   const workspace = me.workspaces[0];
   const [theme, setChoice] = useState(getTheme);
   const location = useLocation();
-  // Open conversations with something new, for the Inbox link.
+  // Needs Human conversations with something new, for the Inbox link.
   const inbox = useApi<{ unread: number }>('/inbox/summary');
   useEffect(() => {
     const t = setInterval(() => {

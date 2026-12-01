@@ -35,8 +35,7 @@ import { ReplyForm } from './SavedReplies';
 // live in the address, so going into a conversation and back keeps them.
 
 const VIEWS: { id: InboxView; label: string }[] = [
-  { id: 'open', label: 'Open' },
-  { id: 'unread', label: 'Unread' },
+  { id: 'open', label: 'Needs Human' },
   { id: 'mine', label: 'Mine' },
   { id: 'bot', label: 'Bot' },
   { id: 'attention', label: 'Paused' },
@@ -201,7 +200,7 @@ export function Inbox() {
               {view === 'open' && !search && !filters
                 ? 'Nothing needs you right now. Conversations an automation answered are under Bot.'
                 : view === 'bot' && !search && !filters
-                  ? 'Conversations an automation answered show up here. If one needs a person, it moves to Open.'
+                  ? 'Conversations an automation answered show up here. If one needs a person, it moves to Needs Human.'
                   : view === 'snoozed' && !search && !filters
                     ? 'Nothing snoozed. Snooze a conversation to set it aside until later.'
                     : filters
@@ -245,7 +244,7 @@ export function Inbox() {
                       )}
                       {c.automationPausedAt && (
                         <span className="chip chip-orange px-1.5 py-0">
-                          {c.automationResumeAt ? 'Bot paused' : 'Needs a person'}
+                          {c.automationResumeAt ? 'Bot paused' : 'Handed off'}
                         </span>
                       )}
                       {c.backFromSnooze && (
@@ -379,13 +378,13 @@ function Conversation({ id, onChange }: { id: string; onChange: () => void }) {
               <button
                 type="button"
                 className="btn btn-sm"
-                title="Put it in Open, for a person to handle"
+                title="Put it in Needs Human, for a person to handle"
                 onClick={async () => {
                   await api(`/inbox/${id}/status`, { status: 'open' });
                   refresh();
                 }}
               >
-                Move to Open
+                Move to Needs Human
               </button>
             )}
             <button
@@ -572,7 +571,7 @@ function ConversationMenu({
                   onChange();
                 }}
               >
-                Move to Open
+                Move to Needs Human
               </button>
             )}
             <button

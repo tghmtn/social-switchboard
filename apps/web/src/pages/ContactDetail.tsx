@@ -154,7 +154,7 @@ export function ContactDetail() {
       {c.automationPausedAt && (
         <div className="card flex flex-wrap items-center gap-3 border-accent">
           <span className="chip chip-orange">
-            {c.automationResumeAt ? 'You replied' : 'Needs a person'}
+            {c.automationResumeAt ? 'You replied' : 'Handed off'}
           </span>
           {c.automationResumeAt ? (
             <p className="flex-1 text-[15px]">
