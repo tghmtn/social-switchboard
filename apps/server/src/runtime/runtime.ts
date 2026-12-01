@@ -247,6 +247,32 @@ export async function receive(deps: RuntimeDeps, input: Inbound) {
   return { contactId };
 }
 
+/** A repeat comment sooner than this is a burst (tagging friends), not a missed reply. */
+const RETRY_AFTER_MS = 30_000;
+
+/** Whether they've tapped, written or opened a link since an automation's run for them started. */
+async function heardBack(tx: Tx, contactId: string, run: { id: string; startedAt: Date }) {
+  const [message] = await tx
+    .select({ id: messages.id })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.contactId, contactId),
+        eq(messages.direction, 'in'),
+        gt(messages.createdAt, run.startedAt),
+        sql`${messages.content} -> 'comment' is null`,
+      ),
+    )
+    .limit(1);
+  if (message) return true;
+  const [tap] = await tx
+    .select({ id: linkTaps.id })
+    .from(linkTaps)
+    .where(eq(linkTaps.runId, run.id))
+    .limit(1);
+  return Boolean(tap);
+}
+
 /**
  * Handles a public comment. If a comment trigger matches, its flow starts and the first message
  * goes out as the comment's one private reply (plus an optional public reply under the comment).
@@ -325,19 +351,29 @@ export async function receiveComment(deps: RuntimeDeps, input: InboundComment) {
       ? await loadVersion(tx, input.workspaceId, trigger.versionId)
       : undefined;
     if (!trigger || !version) return { contactId, triggered: false };
-    // One answer per person unless the trigger says every comment. Test chat answers every time,
-    // so an automation can be tried again.
+    // One answer per person unless the trigger says every comment, with one more try when they
+    // comment again a while later without having tapped or written since: the private reply
+    // often sits unseen in their message requests, and each comment allows its own. Test chat
+    // answers every time, so an automation can be tried again.
     if (
       trigger.config.type === 'comment' &&
       !trigger.config.everyComment &&
       input.channel !== 'simulator'
     ) {
-      const [before] = await tx
-        .select({ id: runs.id })
+      const before = await tx
+        .select({ id: runs.id, startedAt: runs.startedAt })
         .from(runs)
         .where(and(eq(runs.triggerId, trigger.id), eq(runs.contactId, contactId)))
-        .limit(1);
-      if (before) return { contactId, triggered: false };
+        .orderBy(desc(runs.startedAt))
+        .limit(2);
+      const [first] = before;
+      if (
+        first &&
+        (before.length > 1 ||
+          now.getTime() - first.startedAt.getTime() < RETRY_AFTER_MS ||
+          (await heardBack(tx, contactId, first)))
+      )
+        return { contactId, triggered: false };
     }
 
     const ctx = await context(

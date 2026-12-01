@@ -10,7 +10,7 @@ import * as schema from './db/schema';
 import { setHttp } from './instagram/graph';
 import { type Notice, notifier } from './notify';
 import { defaultChannels } from './runtime/channels';
-import { receive } from './runtime/runtime';
+import { receive, receiveComment } from './runtime/runtime';
 import { wakeSnoozed } from './runtime/snooze';
 import { type PushTarget, setWebPushSender, vapidKeys } from './webpush';
 
@@ -229,6 +229,82 @@ describe.skipIf(!databaseUrl)('inbox basics', () => {
     expect((await status(answered))?.status).toBe('bot');
     await call(owner, 'POST', `/api/inbox/${answered}/assign`, { userId: ownerId });
     expect((await status(answered))?.status).toBe('open');
+  });
+
+  it('answers a repeat comment once more when they missed the first', async () => {
+    const { body } = await call<{ flow: { id: string } }>(owner, 'POST', '/api/flows', {
+      name: 'Reel',
+      starter: 'blank',
+    });
+    await call(owner, 'PUT', `/api/flows/${body.flow.id}/draft`, {
+      graph: {
+        nodes: [
+          { id: 'start', type: 'start' },
+          {
+            id: 'a',
+            type: 'message',
+            data: {
+              parts: [{ type: 'text', text: 'So happy you’re here!' }],
+              buttons: [{ id: 'b1', kind: 'flow', label: 'Send me the link' }],
+            },
+          },
+        ],
+        edges: [{ id: 'e1', source: 'start', sourceHandle: 'next', target: 'a' }],
+      },
+    });
+    await call(owner, 'POST', `/api/flows/${body.flow.id}/publish`, {});
+    await call(owner, 'POST', '/api/triggers', {
+      flowId: body.flow.id,
+      config: { type: 'comment', mediaIds: ['5550001'] },
+    });
+    const channels = defaultChannels();
+    channels.set('instagram', { id: 'instagram', send: async () => ({ status: 'sent' }) });
+    // The test's clock runs behind the database's, so what's stored with now() counts as later.
+    let clock = Date.now() - 3_600_000;
+    const deps = { db, channels, now: () => new Date(clock) };
+    let n = 0;
+    const comment = (who: string) =>
+      receiveComment(deps, {
+        workspaceId,
+        channel: 'instagram',
+        externalId: who,
+        commentId: `c-${++n}`,
+        mediaId: '5550001',
+        text: 'temple',
+      });
+    const answers = async (contactId: string) =>
+      Number(
+        (
+          await db.execute<{ n: string }>(
+            sql`select count(*) as n from messages where contact_id = ${contactId}
+              and content ->> 'privateReplyTo' is not null`,
+          )
+        ).rows[0]?.n,
+      );
+
+    const first = await comment('quiet');
+    expect(first.triggered).toBe(true);
+    // Straight away again (tagging friends): no.
+    expect((await comment('quiet')).triggered).toBe(false);
+    // A while later, having never tapped or written: one more try, on the new comment.
+    clock += 5 * 60_000;
+    expect((await comment('quiet')).triggered).toBe(true);
+    expect(await answers(first.contactId)).toBe(2);
+    // But only the one.
+    clock += 5 * 60_000;
+    expect((await comment('quiet')).triggered).toBe(false);
+
+    // Someone who wrote back after the first already has it: no second answer.
+    const other = await comment('chatty');
+    await receive(deps, {
+      workspaceId,
+      channel: 'instagram',
+      externalId: 'chatty',
+      text: 'thanks!',
+    });
+    clock += 5 * 60_000;
+    expect((await comment('chatty')).triggered).toBe(false);
+    expect(await answers(other.contactId)).toBe(1);
   });
 
   it('takes writing back instead of tapping the one button as the tap', async () => {

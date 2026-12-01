@@ -620,7 +620,8 @@ export function TriggersEditor({
                 <span className="font-bold">Answer every comment from the same person</span>
                 <span className="text-[13px] text-muted">
                   Off: one reply and DM per person, so someone tagging five friends isn’t answered
-                  five times. Test chat always answers.
+                  five times. If they comment again later without having tapped or written back,
+                  they get one more try. Test chat always answers.
                 </span>
               </span>
             </label>
