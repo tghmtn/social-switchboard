@@ -257,7 +257,8 @@ export type InboxConversation = {
   /** The account of yours they talk to, when you have more than one. */
   account: AccountRef | null;
   avatarVersion: number | null;
-  status: 'open' | 'closed';
+  /** open needs a person; bot: an automation has it in hand; closed is done. */
+  status: 'open' | 'bot' | 'closed';
   assignedUserId: string | null;
   snoozedUntil: string | null;
   /** Its snooze ran out before they wrote again. */
@@ -267,8 +268,18 @@ export type InboxConversation = {
   automationResumeAt: string | null;
   last: { direction: 'in' | 'out'; status: string; text: string; byPerson: boolean; at: string };
   unread: number;
+  /** Whether they tapped a link button we sent them; null when we never sent one. */
+  tappedLink: boolean | null;
 };
-export type InboxView = 'open' | 'unread' | 'mine' | 'attention' | 'snoozed' | 'closed' | 'all';
+export type InboxView =
+  | 'open'
+  | 'unread'
+  | 'mine'
+  | 'bot'
+  | 'attention'
+  | 'snoozed'
+  | 'closed'
+  | 'all';
 export type InboxList = {
   conversations: InboxConversation[];
   counts: Record<InboxView, number>;
@@ -325,7 +336,7 @@ export type InboxDetail = {
     lastName: string | null;
     email: string | null;
     avatarVersion: number | null;
-    status: 'open' | 'closed';
+    status: 'open' | 'bot' | 'closed';
     assignedUserId: string | null;
     automationPausedAt: string | null;
     automationResumeAt: string | null;

@@ -143,7 +143,7 @@ describe.skipIf(!databaseUrl)('web chat', () => {
     // The team sees it in the Inbox and can reply any time; the visitor's chat picks it up.
     const inbox = await call<{ conversations: { contactId: string; channel: string }[] }>(
       'GET',
-      '/api/inbox',
+      '/api/inbox?view=all',
     );
     expect(inbox.body.conversations[0]).toMatchObject({
       contactId: identity?.contactId,

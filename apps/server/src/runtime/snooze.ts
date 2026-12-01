@@ -13,7 +13,7 @@ export async function wakeSnoozed(db: Db, notify?: (n: Notice) => void, now = ne
     workspace_id: string;
     snoozed_by: string;
     assigned_user_id: string | null;
-    conversation_status: 'open' | 'closed';
+    conversation_status: 'open' | 'bot' | 'closed';
   }>(sql`update contacts c set snoozed_by = null
     from (select id, snoozed_by from contacts
       where snoozed_by is not null and snoozed_until <= ${now.toISOString()}::timestamptz

@@ -1,0 +1,1 @@
+ALTER TYPE "public"."conversation_status" ADD VALUE 'bot' BEFORE 'closed';

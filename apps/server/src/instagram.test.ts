@@ -1066,12 +1066,16 @@ describe.skipIf(!databaseUrl)('Instagram end to end (fake Meta)', () => {
     expect(sends()).toHaveLength(1);
     expect(sends()[0]?.body).toMatchObject({ message: { text: 'Thanks for the shout-out!' } });
 
-    const inbox = await call<{ conversations: { last: { text: string } }[] }>('GET', '/api/inbox');
+    // Answered by an automation, so under Bot (All shows it too).
+    const inbox = await call<{ conversations: { last: { text: string } }[] }>(
+      'GET',
+      '/api/inbox?view=bot',
+    );
     expect(inbox.body.conversations[0]?.last.text).toBe('Thanks for the shout-out!');
     type Detail = { messages: { content: { story?: object } }[] };
     const conversation = await call<{ conversations: { contactId: string }[] }>(
       'GET',
-      '/api/inbox',
+      '/api/inbox?view=all',
     );
     const detail = await call<Detail>(
       'GET',

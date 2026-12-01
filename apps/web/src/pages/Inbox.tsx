@@ -37,6 +37,7 @@ const VIEWS: { id: InboxView; label: string }[] = [
   { id: 'open', label: 'Open' },
   { id: 'unread', label: 'Unread' },
   { id: 'mine', label: 'Mine' },
+  { id: 'bot', label: 'Bot' },
   { id: 'attention', label: 'Paused' },
   { id: 'snoozed', label: 'Snoozed' },
   { id: 'closed', label: 'Closed' },
@@ -204,12 +205,14 @@ export function Inbox() {
           {list.data?.conversations.length === 0 && (
             <li className="px-4 py-8 text-center text-[14px] text-muted">
               {view === 'open' && !search && !filters
-                ? 'No open conversations. Messages and comments on your channels show up here.'
-                : view === 'snoozed' && !search && !filters
-                  ? 'Nothing snoozed. Snooze a conversation to set it aside until later.'
-                  : filters
-                    ? 'Nothing here with these filters.'
-                    : 'Nothing here.'}
+                ? 'Nothing needs you right now. Conversations an automation answered are under Bot.'
+                : view === 'bot' && !search && !filters
+                  ? 'Conversations an automation answered show up here. If one needs a person, it moves to Open.'
+                  : view === 'snoozed' && !search && !filters
+                    ? 'Nothing snoozed. Snooze a conversation to set it aside until later.'
+                    : filters
+                      ? 'Nothing here with these filters.'
+                      : 'Nothing here.'}
             </li>
           )}
           {list.data?.conversations.map((c) => {
@@ -256,6 +259,14 @@ export function Inbox() {
                       )}
                       {view === 'snoozed' && c.snoozedUntil && (
                         <span className="chip px-1.5 py-0">Until {clock(c.snoozedUntil)}</span>
+                      )}
+                      {c.tappedLink !== null && (
+                        <span className={`chip px-1.5 py-0 ${c.tappedLink ? 'chip-success' : ''}`}>
+                          {c.tappedLink ? 'Tapped link' : 'Didn’t tap'}
+                        </span>
+                      )}
+                      {view !== 'bot' && c.status === 'bot' && (
+                        <span className="chip px-1.5 py-0">Bot</span>
                       )}
                       {c.status === 'closed' && <span className="chip px-1.5 py-0">Closed</span>}
                       {c.tags.slice(0, 2).map((t) => (
@@ -370,17 +381,30 @@ function Conversation({ id, onChange }: { id: string; onChange: () => void }) {
           <div className="hidden items-center gap-2 sm:flex">
             <AssignSelect id={id} value={c.assignedUserId} team={data.team} onChange={refresh} />
             <SnoozeButton id={id} onChange={refresh} />
+            {c.status === 'bot' && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                title="Put it in Open, for a person to handle"
+                onClick={async () => {
+                  await api(`/inbox/${id}/status`, { status: 'open' });
+                  refresh();
+                }}
+              >
+                Move to Open
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-sm"
               onClick={async () => {
                 await api(`/inbox/${id}/status`, {
-                  status: c.status === 'open' ? 'closed' : 'open',
+                  status: c.status === 'closed' ? 'open' : 'closed',
                 });
                 refresh();
               }}
             >
-              {c.status === 'open' ? 'Close' : 'Reopen'}
+              {c.status === 'closed' ? 'Reopen' : 'Close'}
             </button>
           </div>
           <ConversationMenu id={id} contact={c} team={data.team} onChange={refresh} />
@@ -544,18 +568,31 @@ function ConversationMenu({
                 Snooze…
               </button>
             )}
+            {c.status === 'bot' && (
+              <button
+                type="button"
+                className="btn btn-sm w-full"
+                onClick={async () => {
+                  await api(`/inbox/${id}/status`, { status: 'open' });
+                  close();
+                  onChange();
+                }}
+              >
+                Move to Open
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-sm w-full"
               onClick={async () => {
                 await api(`/inbox/${id}/status`, {
-                  status: c.status === 'open' ? 'closed' : 'open',
+                  status: c.status === 'closed' ? 'open' : 'closed',
                 });
                 close();
                 onChange();
               }}
             >
-              {c.status === 'open' ? 'Close conversation' : 'Reopen conversation'}
+              {c.status === 'closed' ? 'Reopen conversation' : 'Close conversation'}
             </button>
             <Link to={`/contacts/${c.id}`} className="btn btn-sm w-full">
               Contact details

@@ -25,7 +25,7 @@ import { notFound, requireWorkspace, who } from './guard';
 // with read state per teammate, open/closed, snooze, an assignee, internal notes, and replies
 // typed here.
 
-const VIEWS = ['open', 'unread', 'mine', 'attention', 'snoozed', 'closed', 'all'] as const;
+const VIEWS = ['open', 'unread', 'mine', 'bot', 'attention', 'snoozed', 'closed', 'all'] as const;
 type View = (typeof VIEWS)[number];
 const DAY = 24 * 3_600_000;
 
@@ -41,7 +41,7 @@ type Row = {
   channel: string | null;
   account_ref: string | null;
   avatar_version: string | null;
-  conversation_status: 'open' | 'closed';
+  conversation_status: 'open' | 'bot' | 'closed';
   assigned_user_id: string | null;
   snoozed_until: string | null;
   snoozed: boolean;
@@ -131,9 +131,11 @@ export const inboxRoutes =
         case 'open':
           return sql`conversation_status = 'open' and not snoozed`;
         case 'unread':
-          return sql`unread > 0 and not snoozed`;
+          return sql`unread > 0 and conversation_status = 'open' and not snoozed`;
         case 'mine':
           return sql`assigned_user_id = ${userId} and conversation_status = 'open' and not snoozed`;
+        case 'bot':
+          return sql`conversation_status = 'bot'`;
         case 'attention':
           return sql`automation_paused_at is not null`;
         case 'snoozed':
@@ -171,13 +173,20 @@ export const inboxRoutes =
         q.channel ? sql`channel = ${q.channel}` : sql`true`
       } and ${q.account ? sql`account_ref = ${q.account}` : sql`true`}`;
       const [rows, counts] = await Promise.all([
-        db.execute<Row>(sql`select * from (${base}) conv
+        // Whether we sent them a link button, and whether they tapped one (counted on the way).
+        db.execute<Row & { sent_link: boolean; tapped_link: boolean }>(sql`select conv.*,
+            exists (select 1 from messages m where m.contact_id = conv.id and m.direction = 'out'
+              and m.content -> 'message' -> 'buttons' @> '[{"kind": "url"}]') as sent_link,
+            exists (select 1 from link_taps t join messages m on m.id = t.message_id
+              where m.contact_id = conv.id) as tapped_link
+          from (${base}) conv
           where ${viewFilter(q.view, user.id)} and ${slice} and ${search}
           order by sort_at desc limit ${q.limit}`),
         db.execute<Record<View, number>>(sql`select
             count(*) filter (where ${viewFilter('open', user.id)})::int as open,
             count(*) filter (where ${viewFilter('unread', user.id)})::int as unread,
             count(*) filter (where ${viewFilter('mine', user.id)})::int as mine,
+            count(*) filter (where ${viewFilter('bot', user.id)})::int as bot,
             count(*) filter (where ${viewFilter('attention', user.id)})::int as attention,
             count(*) filter (where ${viewFilter('snoozed', user.id)})::int as snoozed,
             count(*) filter (where ${viewFilter('closed', user.id)})::int as closed,
@@ -211,6 +220,8 @@ export const inboxRoutes =
             at: iso(r.last_at),
           },
           unread: r.unread,
+          /** null: we never sent them a link button. */
+          tappedLink: r.sent_link || r.tapped_link ? r.tapped_link : null,
         })),
         counts: counts.rows[0],
         /** For filtering by account: only when there's more than one. */
@@ -514,7 +525,12 @@ export const inboxRoutes =
       await update(workspace.id, id, async (tx) => {
         await tx
           .update(contacts)
-          .set({ assignedUserId: userId, updatedAt: new Date() })
+          // Given to someone, it's a person's now: Open (and in their Mine).
+          .set({
+            assignedUserId: userId,
+            ...(userId ? { conversationStatus: 'open' as const } : {}),
+            updatedAt: new Date(),
+          })
           .where(eq(contacts.id, id));
         await recordEvent(tx, workspace.id, id, 'conversation_assigned', {
           by: user.id,

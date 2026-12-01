@@ -84,6 +84,8 @@ describe.skipIf(!databaseUrl)('inbox basics', () => {
 
   type Row = {
     contactId: string;
+    status: string;
+    tappedLink: boolean | null;
     tags: string[];
     snoozedUntil: string | null;
     backFromSnooze: boolean;
@@ -153,6 +155,78 @@ describe.skipIf(!databaseUrl)('inbox basics', () => {
     expect(both.body.conversations.map((c) => c.contactId)).toEqual([fb]);
     expect(both.body.counts.all).toBe(1);
     expect((await call(owner, 'GET', '/api/inbox?channel=tiktok')).status).toBe(400);
+  });
+
+  it('keeps Open for what needs a person; what an automation answered goes to Bot', async () => {
+    const automation = async (keyword: string, step: object) => {
+      const { body } = await call<{ flow: { id: string } }>(owner, 'POST', '/api/flows', {
+        name: keyword,
+        starter: 'blank',
+      });
+      await call(owner, 'PUT', `/api/flows/${body.flow.id}/draft`, {
+        graph: {
+          nodes: [
+            { id: 'start', type: 'start' },
+            { id: 'a', ...step },
+          ],
+          edges: [{ id: 'e1', source: 'start', sourceHandle: 'next', target: 'a' }],
+        },
+      });
+      await call(owner, 'POST', `/api/flows/${body.flow.id}/publish`, {});
+      await call(owner, 'POST', '/api/triggers', {
+        flowId: body.flow.id,
+        config: { type: 'keyword', keywords: [keyword], match: 'exact' },
+      });
+    };
+    await automation('hours', {
+      type: 'message',
+      data: {
+        parts: [{ type: 'text', text: 'Open 9 to 5.' }],
+        buttons: [{ id: 'b1', kind: 'url', label: 'Directions', url: 'https://example.test' }],
+      },
+    });
+    await automation('refund', { type: 'handoff', data: { note: 'Wants a refund' } });
+
+    const { contactId: answered } = await dm('hours_fan', 'hours');
+    const { contactId: unanswered } = await dm('question_fan', 'Do you ship to Canada?');
+    const { contactId: handedOff } = await dm('refund_fan', 'refund');
+    const status = async (id: string) =>
+      (await call<List>(owner, 'GET', '/api/inbox?view=all')).body.conversations.find(
+        (c) => c.contactId === id,
+      );
+    expect((await status(answered))?.status).toBe('bot');
+    expect((await status(unanswered))?.status).toBe('open');
+    expect((await status(handedOff))?.status).toBe('open');
+
+    const open = await call<List>(owner, 'GET', '/api/inbox');
+    expect(open.body.conversations.map((c) => c.contactId).sort()).toEqual(
+      [unanswered, handedOff].sort(),
+    );
+    // Unread and the nav badge are about Open too.
+    expect(open.body.counts).toMatchObject({ open: 2, bot: 1, unread: 2 });
+    expect((await call(owner, 'GET', '/api/inbox/summary')).body).toEqual({ unread: 2 });
+    const bot = await call<List>(owner, 'GET', '/api/inbox?view=bot');
+    // We sent them a link button; they haven't tapped it.
+    expect(bot.body.conversations).toEqual([
+      expect.objectContaining({ contactId: answered, tappedLink: false }),
+    ]);
+    expect((await status(unanswered))?.tappedLink).toBeNull();
+
+    // Writing again: still Bot while an automation answers; Open once nothing does.
+    await dm('hours_fan', 'hours');
+    expect((await status(answered))?.status).toBe('bot');
+    await dm('hours_fan', 'Is parking free?');
+    expect((await status(answered))?.status).toBe('open');
+    // Once a person has it, an automation answering doesn't take it out of Open.
+    await dm('hours_fan', 'hours');
+    expect((await status(answered))?.status).toBe('open');
+
+    // Closed comes back as Bot when an automation answers; giving it to someone opens it.
+    await call(owner, 'POST', `/api/inbox/${answered}/status`, { status: 'closed' });
+    await dm('hours_fan', 'hours');
+    expect((await status(answered))?.status).toBe('bot');
+    await call(owner, 'POST', `/api/inbox/${answered}/assign`, { userId: ownerId });
+    expect((await status(answered))?.status).toBe('open');
   });
 
   it('names the account each conversation and contact is with, once there is more than one', async () => {

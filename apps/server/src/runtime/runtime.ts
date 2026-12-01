@@ -151,6 +151,18 @@ export function decodePayload(payload: string) {
 }
 
 /** Handles one inbound message, tap or entry-link visit from a contact. */
+/**
+ * A new message brings a conversation back to the inbox: as Bot while a flow has it in hand, or
+ * still Open if a person already has it. needsPerson moves it to Open.
+ */
+const BACK_IN_INBOX = sql`(case when ${contacts.conversationStatus} = 'open' then 'open'
+  else 'bot' end)::conversation_status`;
+
+/** Someone on the team should look (nothing answered them, a hand-off, the bot is paused). */
+async function needsPerson(tx: Tx, contactId: string) {
+  await tx.update(contacts).set({ conversationStatus: 'open' }).where(eq(contacts.id, contactId));
+}
+
 export async function receive(deps: RuntimeDeps, input: Inbound) {
   const queued: string[] = [];
   const notices: Notice[] = [];
@@ -176,8 +188,14 @@ export async function receive(deps: RuntimeDeps, input: Inbound) {
     const now = deps.now?.() ?? new Date();
     const [contact] = await tx
       .update(contacts)
-      // A new message reopens it in the inbox, and ends a snooze.
-      .set({ lastSeenAt: now, conversationStatus: 'open', snoozedUntil: null, snoozedBy: null })
+      // A new message brings it back to the inbox, and ends a snooze.
+      .set({
+        lastSeenAt: now,
+        // A first message starts as Bot; the routing below opens it if a person is needed.
+        conversationStatus: earlier ? BACK_IN_INBOX : 'bot',
+        snoozedUntil: null,
+        snoozedBy: null,
+      })
       .where(eq(contacts.id, contactId))
       .returning({ pausedAt: contacts.automationPausedAt });
     await tx.insert(messages).values({
@@ -197,6 +215,7 @@ export async function receive(deps: RuntimeDeps, input: Inbound) {
     });
     // A person has taken over this conversation: record the message, but don't automate.
     if (contact?.pausedAt) {
+      await needsPerson(tx, contactId);
       notices.push({
         workspaceId: input.workspaceId,
         contactId,
@@ -236,7 +255,7 @@ export async function receiveComment(deps: RuntimeDeps, input: InboundComment) {
   const notices: Notice[] = [];
   const aiJobs: AiJob[] = [];
   const result = await deps.db.transaction(async (tx) => {
-    const { contactId } = await findOrCreateContact(
+    const { contactId, isNew } = await findOrCreateContact(
       tx,
       input.workspaceId,
       input.channel,
@@ -250,8 +269,13 @@ export async function receiveComment(deps: RuntimeDeps, input: InboundComment) {
     const now = deps.now?.() ?? new Date();
     const [contact] = await tx
       .update(contacts)
-      // A new message reopens it in the inbox, and ends a snooze.
-      .set({ lastSeenAt: now, conversationStatus: 'open', snoozedUntil: null, snoozedBy: null })
+      // A new message brings it back to the inbox, and ends a snooze.
+      .set({
+        lastSeenAt: now,
+        conversationStatus: isNew ? 'bot' : BACK_IN_INBOX,
+        snoozedUntil: null,
+        snoozedBy: null,
+      })
       .where(eq(contacts.id, contactId))
       .returning({ pausedAt: contacts.automationPausedAt });
     await tx.insert(messages).values({
@@ -267,7 +291,10 @@ export async function receiveComment(deps: RuntimeDeps, input: InboundComment) {
       },
       externalId: input.commentId,
     });
-    if (contact?.pausedAt) return { contactId, triggered: false };
+    if (contact?.pausedAt) {
+      await needsPerson(tx, contactId);
+      return { contactId, triggered: false };
+    }
 
     const rows = await tx
       .select({
@@ -418,6 +445,7 @@ async function route(ctx: Ctx, input: Inbound, isNew: boolean) {
   });
   if (!trigger?.versionId) {
     // Nothing answers this one: someone should see it.
+    await needsPerson(ctx.tx, ctx.contactId);
     const text =
       input.text ?? (input.story?.kind === 'mention' ? 'Mentioned you in their story' : undefined);
     if (text !== undefined)
@@ -431,7 +459,7 @@ async function route(ctx: Ctx, input: Inbound, isNew: boolean) {
     return;
   }
   const version = await loadVersion(ctx.tx, ctx.workspaceId, trigger.versionId);
-  if (!version) return;
+  if (!version) return needsPerson(ctx.tx, ctx.contactId);
   await cancelConversationRuns(ctx);
   await begin(ctx, version, { type: 'start' }, trigger.id);
 }
@@ -910,6 +938,7 @@ async function persist(
           message: e.message,
           runId: run.id,
         });
+        await needsPerson(tx, contactId);
         ctx.notices.push({
           workspaceId,
           contactId,
@@ -934,6 +963,7 @@ async function persist(
             ),
           );
         await recordEvent(tx, workspaceId, contactId, 'handoff', { note: e.note, runId: run.id });
+        await needsPerson(tx, contactId);
         ctx.notices.push({
           workspaceId,
           contactId,

@@ -177,7 +177,11 @@ export const notificationPrefs = pgTable(
 
 // ---------------------------------------------------------------- contacts
 
-export const conversationStatus = pgEnum('conversation_status', ['open', 'closed']);
+/**
+ * Inbox: open needs a person (nothing answered them, a hand-off, the bot is paused, or a teammate
+ * is on it); bot means a flow has it in hand; closed is done.
+ */
+export const conversationStatus = pgEnum('conversation_status', ['open', 'bot', 'closed']);
 
 export const contacts = pgTable(
   'contacts',
@@ -197,7 +201,10 @@ export const contacts = pgTable(
     automationPausedAt: timestamp('automation_paused_at', { withTimezone: true }),
     /** When a person-replied pause ends by itself. Null with a pause: it lasts until resumed. */
     automationResumeAt: timestamp('automation_resume_at', { withTimezone: true }),
-    /** Inbox: closed once handled; a new message from them opens it again. */
+    /**
+     * Inbox: a new message from them makes it bot (a flow has it) or open (a person is needed),
+     * and never moves it out of open.
+     */
     conversationStatus: conversationStatus('conversation_status').notNull().default('open'),
     /** Inbox: the teammate looking after this conversation. */
     assignedUserId: uuid('assigned_user_id').references(() => users.id, { onDelete: 'set null' }),

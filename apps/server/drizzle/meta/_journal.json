@@ -169,6 +169,13 @@
       "when": 1796020645586,
       "tag": "0023_link_taps",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796097659443,
+      "tag": "0024_conversation_bot_status",
+      "breakpoints": true
     }
   ]
 }
