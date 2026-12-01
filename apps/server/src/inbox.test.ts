@@ -229,6 +229,81 @@ describe.skipIf(!databaseUrl)('inbox basics', () => {
     expect((await status(answered))?.status).toBe('open');
   });
 
+  it('takes writing back instead of tapping the one button as the tap', async () => {
+    const { body } = await call<{ flow: { id: string } }>(owner, 'POST', '/api/flows', {
+      name: 'Guide',
+      starter: 'blank',
+    });
+    await call(owner, 'PUT', `/api/flows/${body.flow.id}/draft`, {
+      graph: {
+        nodes: [
+          { id: 'start', type: 'start' },
+          {
+            id: 'ask',
+            type: 'message',
+            data: {
+              parts: [{ type: 'text', text: 'So happy you’re here!' }],
+              buttons: [{ id: 'b1', kind: 'flow', label: 'Send me the link' }],
+            },
+          },
+          {
+            id: 'link',
+            type: 'message',
+            data: {
+              parts: [{ type: 'text', text: 'Here it is!' }],
+              buttons: [{ id: 'u1', kind: 'url', label: 'Shop', url: 'https://example.test' }],
+            },
+          },
+        ],
+        edges: [
+          { id: 'e1', source: 'start', sourceHandle: 'next', target: 'ask' },
+          { id: 'e2', source: 'ask', sourceHandle: 'b1', target: 'link' },
+        ],
+      },
+    });
+    await call(owner, 'POST', `/api/flows/${body.flow.id}/publish`, {});
+    await call(owner, 'POST', '/api/triggers', {
+      flowId: body.flow.id,
+      config: { type: 'keyword', keywords: ['guide'], match: 'exact' },
+    });
+    // Instagram, faked: everything goes out.
+    const channels = defaultChannels();
+    channels.set('instagram', { id: 'instagram', send: async () => ({ status: 'sent' }) });
+    const write = (who: string, text: string) =>
+      receive(
+        { db, channels },
+        { workspaceId, channel: 'instagram', externalId: who, profile: { username: who }, text },
+      );
+    const sent = async (contactId: string) =>
+      (
+        await db.execute<{ text: string }>(
+          sql`select content -> 'message' -> 'parts' -> 0 ->> 'text' as text from messages
+            where contact_id = ${contactId} and direction = 'out' order by seq`,
+        )
+      ).rows.map((r) => r.text);
+
+    const { contactId } = await write('typer', 'guide');
+    expect(await sent(contactId)).toEqual(['So happy you’re here!']);
+    // They type instead of tapping: the link comes, and the automation still has it.
+    await write('typer', 'guide please');
+    expect(await sent(contactId)).toEqual(['So happy you’re here!', 'Here it is!']);
+    const all = await call<List>(owner, 'GET', '/api/inbox?view=all');
+    expect(all.body.conversations.find((c) => c.contactId === contactId)?.status).toBe('bot');
+    // Nothing left to tap: a person should see what they write next.
+    await write('typer', 'Do you ship to Canada?');
+    expect(await sent(contactId)).toHaveLength(2);
+    const after = await call<List>(owner, 'GET', '/api/inbox?view=all');
+    expect(after.body.conversations.find((c) => c.contactId === contactId)?.status).toBe('open');
+
+    // A day later, writing back no longer counts as the tap.
+    const { contactId: late } = await write('late_typer', 'guide');
+    await db.execute(
+      sql`update messages set created_at = now() - interval '25 hours' where contact_id = ${late}`,
+    );
+    await write('late_typer', 'guide please');
+    expect(await sent(late)).toEqual(['So happy you’re here!']);
+  });
+
   it('names the account each conversation and contact is with, once there is more than one', async () => {
     const account = (igUserId: string, username: string, profilePictureUrl?: string) =>
       db.insert(schema.instagramAccounts).values({

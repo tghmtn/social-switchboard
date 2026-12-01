@@ -49,7 +49,7 @@ Node types, their data, and their outputs:
 - start: data {}. Output: "next".
 - message: data {"parts":[...],"buttons":[...],"quickReplies":[...],"saveReplyTo":"<field>","timeoutHours":24}.
   - parts (1-10, sent in order): {"type":"text","text":"..."}, {"type":"image","url":"https://..."}, {"type":"file","url":"https://...","name":"Guide.pdf"}.
-  - buttons (0-3): {"id":"b1","kind":"url","label":"Get the guide","url":"https://..."} opens a link; {"id":"b2","kind":"flow","label":"Tell me more"} continues the flow through output "b2" whenever it's tapped.
+  - buttons (0-3): {"id":"b1","kind":"url","label":"Get the guide","url":"https://..."} opens a link; {"id":"b2","kind":"flow","label":"Tell me more"} continues the flow through output "b2" whenever it's tapped. If a message has exactly one flow button and no quick replies, writing back within a day (when no keyword trigger matches) counts as tapping it, so there's no need for a DM keyword trigger just for people who type the comment word again.
   - quickReplies (0-13): {"id":"q1","label":"Yes"}. With quick replies the flow waits for a choice. Outputs: each quick reply's id, plus "other" (they typed something else) and "timeout". saveReplyTo saves the chosen label into a contact field.
   - Outputs without quick replies: "next", plus each flow button's id.
 - ask: data {"question":"...","inputType":"text"|"email"|"phone"|"number"|"url","saveTo":"<field>","retryMessage":"...","maxRetries":2,"timeoutHours":24}. Waits for an answer and checks it. Outputs: "answered", "failed" (too many invalid answers), "timeout".

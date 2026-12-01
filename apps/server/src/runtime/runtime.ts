@@ -8,7 +8,7 @@ import {
   matchTrigger,
   type RunState,
 } from '@social-switchboard/flow';
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import type { Db, Tx } from '../db/client';
 import {
   consents,
@@ -20,6 +20,7 @@ import {
   type InboundStory,
   linkTaps,
   messages,
+  type OutboundContent,
   runSteps,
   runs,
   triggers,
@@ -444,6 +445,9 @@ async function route(ctx: Ctx, input: Inbound, isNew: boolean) {
     isNewContact: isNew,
   });
   if (!trigger?.versionId) {
+    // They wrote instead of tapping the one button an automation just sent: carry on as if they'd
+    // tapped it. Their message is what lets us send what comes next.
+    if (input.text !== undefined && (await carryOnFromButton(ctx))) return;
     // Nothing answers this one: someone should see it.
     await needsPerson(ctx.tx, ctx.contactId);
     const text =
@@ -462,6 +466,65 @@ async function route(ctx: Ctx, input: Inbound, isNew: boolean) {
   if (!version) return needsPerson(ctx.tx, ctx.contactId);
   await cancelConversationRuns(ctx);
   await begin(ctx, version, { type: 'start' }, trigger.id);
+}
+
+/** How long after an automation's one-button message writing back still counts as tapping it. */
+const TYPED_TAP_MS = 24 * 3_600_000;
+
+/**
+ * Carries on from the button of the last message an automation sent them, when that message has
+ * exactly one flow button (and no quick replies), went out within the last day, and hasn't been
+ * tapped: people often type the keyword again instead of tapping "Send me the link".
+ */
+async function carryOnFromButton(ctx: Ctx) {
+  const [last] = await ctx.tx
+    .select({
+      content: messages.content,
+      createdAt: messages.createdAt,
+      runId: messages.runId,
+      status: messages.status,
+    })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.contactId, ctx.contactId),
+        eq(messages.direction, 'out'),
+        // A public reply under their comment isn't something they could tap.
+        sql`${messages.content} ->> 'publicReplyTo' is null`,
+      ),
+    )
+    .orderBy(desc(messages.createdAt), desc(messages.seq))
+    .limit(1);
+  if (!last?.runId || last.status === 'failed' || last.status === 'blocked') return false;
+  if (ctx.now.getTime() - last.createdAt.getTime() > TYPED_TAP_MS) return false;
+  const content = last.content as OutboundContent;
+  const buttons = content.message?.buttons.filter((b) => b.kind === 'flow') ?? [];
+  const [button] = buttons;
+  if (!button || buttons.length > 1 || content.message.quickReplies.length > 0) return false;
+  const payload = content.payloads[button.id];
+  const target = payload ? decodePayload(payload) : null;
+  if (!payload || !target) return false;
+  const [tapped] = await ctx.tx
+    .select({ id: messages.id })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.contactId, ctx.contactId),
+        eq(messages.direction, 'in'),
+        gt(messages.createdAt, last.createdAt),
+        sql`${messages.content} ->> 'payload' = ${payload}`,
+      ),
+    )
+    .limit(1);
+  if (tapped) return false;
+  const version = await tappableVersion(ctx.tx, ctx.workspaceId, target.versionId);
+  if (!version) return false;
+  await cancelConversationRuns(ctx);
+  await begin(ctx, version, {
+    type: 'start',
+    from: { nodeId: target.nodeId, handle: target.handle },
+  });
+  return true;
 }
 
 /** Starts a specific flow version for a contact (the simulator's "Run this flow"). */
