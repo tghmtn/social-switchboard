@@ -4,8 +4,10 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from './app';
 import { loadConfig } from './config';
+import { encryptSecret } from './crypto';
 import { createDb, runMigrations } from './db/client';
 import * as schema from './db/schema';
+import { setHttp } from './instagram/graph';
 import { type Notice, notifier } from './notify';
 import { defaultChannels } from './runtime/channels';
 import { receive } from './runtime/runtime';
@@ -357,6 +359,9 @@ describe.skipIf(!databaseUrl)('inbox basics', () => {
     const one = await call<Named>(owner, 'GET', '/api/inbox?account=ig-shop-2');
     expect(one.body.conversations.map((c) => c.contactId)).toEqual([second]);
     expect(one.body.counts.all).toBe(1);
+    // Several accounts at once.
+    const several = await call<Named>(owner, 'GET', '/api/inbox?account=ig-shop-1,ig-shop-2');
+    expect(several.body.counts.all).toBe(2);
 
     const detail = await call<Detail>(owner, 'GET', `/api/inbox/${second}`);
     expect(detail.body.identities[0]?.account?.name).toBe('bowl_shop');
@@ -370,6 +375,8 @@ describe.skipIf(!databaseUrl)('inbox basics', () => {
     expect(people.body.accounts).toHaveLength(2);
     const theirs = await call<People>(owner, 'GET', '/api/contacts?account=ig-shop-1');
     expect(theirs.body.contacts.map((c) => c.id)).toEqual([first]);
+    const everyone = await call<People>(owner, 'GET', '/api/contacts?account=ig-shop-2,ig-shop-1');
+    expect(everyone.body.contacts).toHaveLength(2);
 
     const picture = await app.inject({
       method: 'GET',
@@ -381,6 +388,66 @@ describe.skipIf(!databaseUrl)('inbox basics', () => {
     // No saved picture and no working token to ask Meta with: the chip shows the logo instead.
     expect((await call(owner, 'GET', '/api/accounts/ig-shop-1/picture')).status).toBe(404);
     expect((await call(owner, 'GET', '/api/accounts/someone-else/picture')).status).toBe(404);
+  });
+
+  it('tells automations apart by the account whose posts they watch', async () => {
+    for (const [igUserId, username] of [
+      ['ig-mugs', 'mug_shop'],
+      ['ig-bowls', 'bowl_shop'],
+    ] as const)
+      await db.insert(schema.instagramAccounts).values({
+        workspaceId,
+        igUserId,
+        username,
+        apiHost: 'facebook',
+        accessTokenEnc: encryptSecret(config.appSecret, `token-${username}`),
+      });
+    // Meta, faked: says whose each post is; any account's token may ask.
+    const asked: string[] = [];
+    setHttp(async (input) => {
+      const url = new URL(String(input));
+      const id = url.pathname.split('/').pop() ?? '';
+      asked.push(id);
+      const owner = id.startsWith('111') ? 'ig-mugs' : id.startsWith('222') ? 'ig-bowls' : null;
+      return owner
+        ? new Response(JSON.stringify({ id, owner: { id: owner } }))
+        : new Response(JSON.stringify({ error: { message: 'Not found', code: 100 } }), {
+            status: 400,
+          });
+    });
+    const automation = async (name: string, config: object) => {
+      const { body } = await call<{ flow: { id: string } }>(owner, 'POST', '/api/flows', {
+        name,
+        starter: 'blank',
+      });
+      await call(owner, 'POST', '/api/triggers', { flowId: body.flow.id, config });
+      return body.flow.id;
+    };
+    const mugs = await automation('Mug sale', { type: 'comment', mediaIds: ['1110001'] });
+    const both = await automation('Holiday', {
+      type: 'comment',
+      mediaIds: ['1110002', '2220001'],
+    });
+    const any = await automation('Hours', { type: 'keyword', keywords: ['hours'] });
+    const gone = await automation('Old reel', { type: 'comment', mediaIds: ['9990001'] });
+
+    type Flows = {
+      flows: { id: string; accounts: string[] }[];
+      accounts: { id: string; name: string }[];
+    };
+    const list = await call<Flows>(owner, 'GET', '/api/flows');
+    const accountsOf = Object.fromEntries(list.body.flows.map((f) => [f.id, f.accounts.sort()]));
+    expect(accountsOf).toEqual({
+      [mugs]: ['ig-mugs'],
+      [both]: ['ig-bowls', 'ig-mugs'],
+      [any]: [],
+      [gone]: [],
+    });
+    expect(list.body.accounts.map((a) => a.name).sort()).toEqual(['bowl_shop', 'mug_shop']);
+    // A post's account is kept; one nobody could place isn't asked about again for a while.
+    asked.length = 0;
+    await call(owner, 'GET', '/api/flows');
+    expect(asked).toEqual([]);
   });
 
   it('snoozes a conversation until a time, or until they write', async () => {

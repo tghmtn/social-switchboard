@@ -18,7 +18,7 @@ import {
 import { attachmentLine } from '../instagram/attachments';
 import { loadSnapshot, lockContact, pauseForPerson, recordEvent } from '../runtime/contacts';
 import { deliver } from '../runtime/runtime';
-import { accountNamer } from './accounts';
+import { accountIdsParam, accountNamer, inAccounts } from './accounts';
 import { notFound, requireWorkspace, who } from './guard';
 
 // The inbox: every conversation on the real channels (the simulator stays out), newest first,
@@ -156,8 +156,8 @@ export const inboxRoutes =
           /** A tag's id: only contacts with it. */
           tag: z.uuid().optional(),
           channel: z.enum(['instagram', 'facebook']).optional(),
-          /** A connected account's id (an Instagram account's or a Page's): only its conversations. */
-          account: z.string().trim().min(1).max(100).optional(),
+          /** Connected accounts' ids (Instagram accounts' or Pages'): only their conversations. */
+          account: accountIdsParam,
           limit: z.coerce.number().int().min(1).max(200).default(60),
         })
         .parse(req.query);
@@ -171,7 +171,7 @@ export const inboxRoutes =
       // A label, channel or account narrows the counts too, so the tabs say what's in that slice.
       const slice = sql`${q.tag ? sql`${q.tag}::uuid = any(tag_ids)` : sql`true`} and ${
         q.channel ? sql`channel = ${q.channel}` : sql`true`
-      } and ${q.account ? sql`account_ref = ${q.account}` : sql`true`}`;
+      } and ${q.account.length ? inAccounts(sql`account_ref`, q.account) : sql`true`}`;
       const [rows, counts] = await Promise.all([
         // Whether we sent them a link button, and whether they tapped one (counted on the way).
         db.execute<Row & { sent_link: boolean; tapped_link: boolean }>(sql`select conv.*,

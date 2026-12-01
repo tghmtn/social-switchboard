@@ -9,22 +9,32 @@ import { Icon } from './Icon';
 const ICONS = { instagram: InstagramLogo, facebook: FacebookLogo, webchat: ChatCircleDots };
 
 export function AccountChip({ account }: { account: AccountRef }) {
-  const [broken, setBroken] = useState(false);
   return (
     <span className="chip label-chip gap-1 px-1.5 py-0" title={`With your account ${account.name}`}>
-      {broken ? (
-        <Icon icon={ICONS[account.channel as keyof typeof ICONS] ?? InstagramLogo} size={12} />
-      ) : (
-        <img
-          src={`/api/accounts/${encodeURIComponent(account.id)}/picture`}
-          alt=""
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          className="size-3.5 shrink-0 rounded-full object-cover"
-          onError={() => setBroken(true)}
-        />
-      )}
+      <AccountPicture account={account} size={14} />
       {account.name}
     </span>
+  );
+}
+
+/** The account's own picture, or its channel's logo if the picture won't load. */
+export function AccountPicture({ account, size }: { account: AccountRef; size: number }) {
+  const [broken, setBroken] = useState(false);
+  return broken ? (
+    <Icon
+      icon={ICONS[account.channel as keyof typeof ICONS] ?? InstagramLogo}
+      size={size - 2}
+      className="shrink-0"
+    />
+  ) : (
+    <img
+      src={`/api/accounts/${encodeURIComponent(account.id)}/picture`}
+      alt=""
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      style={{ width: size, height: size }}
+      className="shrink-0 rounded-full object-cover"
+      onError={() => setBroken(true)}
+    />
   );
 }

@@ -23,7 +23,7 @@ import {
   removeTag,
   saveFields,
 } from '../runtime/contacts';
-import { accountNamer } from './accounts';
+import { accountIdsParam, accountNamer, inAccounts } from './accounts';
 import { notFound, requireWorkspace, who } from './guard';
 
 // Drizzle renders a column inside a select-list sql`` as a bare "id" when the query has one
@@ -49,8 +49,8 @@ const avatarVersionOf = sql<number | null>`(
 const listQuery = z.object({
   q: z.string().trim().max(200).optional(),
   tag: z.string().trim().max(50).optional(),
-  /** A connected account's id: only the people who talk to it. */
-  account: z.string().trim().min(1).max(100).optional(),
+  /** Connected accounts' ids, comma-separated: only the people who talk to one of them. */
+  account: accountIdsParam,
   limit: z.coerce.number().int().min(1).max(200).default(50),
   offset: z.coerce.number().int().min(0).default(0),
 });
@@ -81,7 +81,7 @@ export const contactRoutes =
   async (app) => {
     app.addHook('preHandler', requireWorkspace);
 
-    const filters = (workspaceId: string, q?: string, tag?: string, account?: string) => {
+    const filters = (workspaceId: string, q?: string, tag?: string, account: string[] = []) => {
       const where = [eq(contacts.workspaceId, workspaceId)];
       if (q) {
         const like = `%${likeEscape(q)}%`;
@@ -94,9 +94,9 @@ export const contactRoutes =
         where.push(sql`exists (select 1 from contact_tags ct join tags t on t.id = ct.tag_id
           where ct.contact_id = ${CONTACT_ID} and lower(t.name) = lower(${tag}))`);
       }
-      if (account) {
+      if (account.length) {
         where.push(sql`exists (select 1 from contact_identities ci
-          where ci.contact_id = ${CONTACT_ID} and ci.account_ref = ${account})`);
+          where ci.contact_id = ${CONTACT_ID} and ${inAccounts(sql`ci.account_ref`, account)})`);
       }
       return and(...where);
     };

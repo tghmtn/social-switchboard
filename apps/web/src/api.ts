@@ -33,6 +33,8 @@ export type FlowSummary = {
   on: boolean;
   /** The posts its comment triggers watch. */
   postIds: string[];
+  /** The accounts whose posts or stories it watches; empty when it isn't tied to one. */
+  accounts: string[];
 };
 export type Trigger = {
   id: string;

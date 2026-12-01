@@ -1,7 +1,16 @@
 import { type FormEvent, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
-import { api, type FlowSummary, type InstagramMedia, type Starter, useApi } from '../api';
+import {
+  type AccountRef,
+  api,
+  type FlowSummary,
+  type InstagramMedia,
+  type Starter,
+  useApi,
+} from '../api';
 import { PostThumb } from '../builder/Triggers';
+import { AccountChip } from '../components/AccountChip';
+import { AccountFilter, accountIds } from '../components/AccountFilter';
 import { SquareIcon, type SquareIconName } from '../components/SquareIcons';
 import { Dialog, EmptyState, Field, FormError, PageHeader, Toggle, timeAgo } from '../ui';
 import { Page } from './Shell';
@@ -15,10 +24,32 @@ const STARTER_ICON: Record<string, SquareIconName> = {
 };
 
 export function Automations() {
-  const { data, loading, reload, setData } = useApi<{ flows: FlowSummary[] }>('/flows');
+  const { data, loading, reload, setData } = useApi<{
+    flows: FlowSummary[];
+    accounts: AccountRef[];
+  }>('/flows');
   const [params, setParams] = useSearchParams();
   const creating = params.get('new') === '1';
-  const setCreating = (on: boolean) => setParams(on ? { new: '1' } : {}, { replace: true });
+  const setParam = (key: string, value: string) =>
+    setParams(
+      (p) => {
+        const next = new URLSearchParams(p);
+        if (value) next.set(key, value);
+        else next.delete(key);
+        return next;
+      },
+      { replace: true },
+    );
+  const setCreating = (on: boolean) => setParam('new', on ? '1' : '');
+  // With more than one account: just the chosen accounts' automations, plus the ones that
+  // answer on any account (keywords, any story).
+  const accounts = data?.accounts ?? [];
+  const chosen = accountIds(params.get('account'));
+  const byId = new Map(accounts.map((a) => [a.id, a]));
+  const shown =
+    data?.flows.filter(
+      (f) => !chosen.length || !f.accounts.length || f.accounts.some((a) => chosen.includes(a)),
+    ) ?? [];
   const navigate = useNavigate();
   const [busy, setBusy] = useState<string>();
   const [failed, setFailed] = useState<{ id: string; message: string }>();
@@ -48,7 +79,9 @@ export function Automations() {
   async function switchOn(f: FlowSummary, on: boolean) {
     setFailed(undefined);
     const flip = (value: boolean) =>
-      setData((d) => d && { flows: d.flows.map((x) => (x.id === f.id ? { ...x, on: value } : x)) });
+      setData(
+        (d) => d && { ...d, flows: d.flows.map((x) => (x.id === f.id ? { ...x, on: value } : x)) },
+      );
     flip(on);
     try {
       await api(`/flows/${f.id}`, { on }, 'PATCH');
@@ -100,8 +133,27 @@ export function Automations() {
         />
       )}
 
+      {accounts.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <AccountFilter
+            className="w-full sm:w-72"
+            accounts={accounts}
+            value={chosen}
+            onChange={(ids) => setParam('account', ids.join(','))}
+          />
+          {chosen.length > 0 && data && (
+            <p className="text-[14px] text-muted">
+              {shown.length} of {data.flows.length} automations
+            </p>
+          )}
+        </div>
+      )}
+      {chosen.length > 0 && data && shown.length === 0 && (
+        <p className="text-muted">No automations for this account yet.</p>
+      )}
+
       <div className="grid gap-3 sm:gap-5 md:grid-cols-2">
-        {data?.flows.map((f) => {
+        {shown.map((f) => {
           const live = f.publishedNumber !== null;
           const cover = f.postIds[0];
           return (
@@ -143,6 +195,18 @@ export function Automations() {
                     <span className="chip chip-success">Live · v{f.publishedNumber}</span>
                   )}
                 </div>
+                {accounts.length > 0 && (
+                  <p className="flex flex-wrap gap-1.5">
+                    {f.accounts.length ? (
+                      f.accounts.map((id) => {
+                        const a = byId.get(id);
+                        return a ? <AccountChip key={id} account={a} /> : null;
+                      })
+                    ) : (
+                      <span className="chip label-chip px-1.5 py-0">Any account</span>
+                    )}
+                  </p>
+                )}
                 {/* Phones: the numbers on one line. */}
                 <p className="text-[13px] text-muted sm:hidden">
                   {f.triggers} {f.triggers === 1 ? 'trigger' : 'triggers'} · {f.totalRuns}{' '}

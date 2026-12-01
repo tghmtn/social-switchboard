@@ -633,6 +633,21 @@ export const metaApps = pgTable('meta_apps', {
   updatedAt: updatedAt(),
 });
 
+/**
+ * Which connected account a post belongs to (instagram/owners.ts), so automations can be told
+ * apart by account. A post never changes hands, so the answer is kept.
+ */
+export const postAccounts = pgTable(
+  'post_accounts',
+  {
+    workspaceId: workspaceId(),
+    mediaId: text('media_id').notNull(),
+    accountRef: text('account_ref').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.mediaId] })],
+);
+
 /** Facebook Pages connected for Messenger and comments. */
 export const facebookPages = pgTable(
   'facebook_pages',

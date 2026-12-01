@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { type AccountRef, avatarUrl, type ContactRow, type Tag, useApi } from '../api';
 import { AccountChip } from '../components/AccountChip';
+import { AccountFilter, accountIds } from '../components/AccountFilter';
 import { Avatar, EmptyState, PageHeader, timeAgo } from '../ui';
 import { Page } from './Shell';
 
@@ -120,24 +121,12 @@ export function Contacts() {
           </select>
         </div>
         {(accounts.length > 0 || account) && (
-          <div className="w-full sm:w-56">
-            <label htmlFor="contact-account" className="sr-only">
-              Filter by account
-            </label>
-            <select
-              id="contact-account"
-              className="input"
-              value={account}
-              onChange={(e) => setFilter('account', e.target.value)}
-            >
-              <option value="">All accounts</option>
-              {accounts.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))}
-            </select>
-          </div>
+          <AccountFilter
+            className="w-full sm:w-64"
+            accounts={accounts}
+            value={accountIds(account)}
+            onChange={(ids) => setFilter('account', ids.join(','))}
+          />
         )}
       </div>
 

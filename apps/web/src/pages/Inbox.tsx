@@ -23,6 +23,7 @@ import {
   useApi,
 } from '../api';
 import { AccountChip } from '../components/AccountChip';
+import { AccountFilter, accountIds } from '../components/AccountFilter';
 import { Icon } from '../components/Icon';
 import { pushSupported, turnOnHere } from '../push';
 import { Avatar, EmptyState, FormError, timeAgo } from '../ui';
@@ -183,19 +184,12 @@ export function Inbox() {
                 ))}
               </select>
               {(accounts.length > 0 || account) && (
-                <select
-                  className="input col-span-2"
-                  aria-label="Account"
-                  value={account}
-                  onChange={(e) => setParam('account', e.target.value)}
-                >
-                  <option value="">All accounts</option>
-                  {accounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-                </select>
+                <AccountFilter
+                  className="col-span-2"
+                  accounts={accounts}
+                  value={accountIds(account)}
+                  onChange={(ids) => setParam('account', ids.join(','))}
+                />
               )}
             </div>
           )}

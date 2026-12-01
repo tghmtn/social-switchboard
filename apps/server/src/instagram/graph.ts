@@ -629,6 +629,17 @@ export async function mediaById(token: string, host: Host, id: string): Promise<
   return call<Media>(await http(url, { headers: bearer(token) }));
 }
 
+/**
+ * Which account a post belongs to. With Facebook login any of the user's connected accounts can
+ * ask about another's post; with Instagram login only the owner can (and then owner may be missing).
+ */
+export async function mediaOwner(token: string, host: Host, id: string) {
+  const url = new URL(`${base(host)}/${encodeURIComponent(id)}`);
+  url.searchParams.set('fields', 'owner');
+  return (await call<{ owner?: { id: string } }>(await http(url, { headers: bearer(token) }))).owner
+    ?.id;
+}
+
 /** The account's stories from the last 24 hours (Instagram keeps none older for apps). */
 export async function recentStories(
   token: string,

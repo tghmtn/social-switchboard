@@ -12,6 +12,8 @@ import { z } from 'zod';
 import type { RouteDeps } from '../app';
 import type { Db, Tx } from '../db/client';
 import { flows, flowVersions, instagramAccounts, runs, triggers } from '../db/schema';
+import { postAccountsOf } from '../instagram/owners';
+import { accountNamer } from './accounts';
 import { notFound, requireWorkspace, who } from './guard';
 
 const idParam = z.object({ id: z.uuid() });
@@ -69,7 +71,7 @@ async function stopRuns(tx: Tx, flowId: string, now: Date) {
 }
 
 export const flowRoutes =
-  ({ db }: RouteDeps): FastifyPluginAsync =>
+  ({ db, config }: RouteDeps): FastifyPluginAsync =>
   async (app) => {
     app.addHook('preHandler', requireWorkspace);
 
@@ -110,19 +112,35 @@ export const flowRoutes =
         .leftJoin(flowVersions, eq(flowVersions.id, flows.publishedVersionId))
         .where(and(eq(flows.workspaceId, workspace.id), isNull(flows.archivedAt)))
         .orderBy(desc(flows.updatedAt));
-      // The posts its comment triggers watch, for a thumbnail on its tile.
+      // The posts its comment triggers watch, for a thumbnail on its tile; and every post or story
+      // its triggers watch (on or off), for which account it's for.
       const postIds = new Map<string, string[]>();
-      const watching = await db
-        .select({ flowId: triggers.flowId, config: triggers.config })
+      const watched = new Map<string, string[]>();
+      const all = await db
+        .select({ flowId: triggers.flowId, config: triggers.config, enabled: triggers.enabled })
         .from(triggers)
-        .where(and(eq(triggers.workspaceId, workspace.id), eq(triggers.enabled, true)))
+        .where(eq(triggers.workspaceId, workspace.id))
         .orderBy(triggers.position, triggers.createdAt);
-      for (const t of watching) {
-        if (t.config.type !== 'comment') continue;
-        const ids = postIds.get(t.flowId) ?? [];
-        for (const m of t.config.mediaIds) if (!ids.includes(m)) ids.push(m);
-        postIds.set(t.flowId, ids);
+      const add = (map: Map<string, string[]>, flowId: string, ids: string[]) => {
+        const list = map.get(flowId) ?? [];
+        for (const id of ids) if (!list.includes(id)) list.push(id);
+        map.set(flowId, list);
+      };
+      for (const t of all) {
+        const ids =
+          t.config.type === 'comment'
+            ? t.config.mediaIds
+            : t.config.type === 'story_reply'
+              ? t.config.storyIds
+              : [];
+        add(watched, t.flowId, ids);
+        if (t.enabled && t.config.type === 'comment') add(postIds, t.flowId, ids);
       }
+      const named = await accountNamer(db, workspace.id);
+      // Only worth working out once there's more than one account to tell apart.
+      const owners = named.accounts.length
+        ? await postAccountsOf(db, config.appSecret, workspace.id, [...watched.values()].flat())
+        : new Map<string, string>();
       return {
         flows: rows.map(({ draft, published, disabledAt, ...r }) => ({
           ...r,
@@ -130,7 +148,17 @@ export const flowRoutes =
           hasUnpublishedChanges: !published || JSON.stringify(draft) !== JSON.stringify(published),
           on: !disabledAt,
           postIds: postIds.get(r.id) ?? [],
+          /** The accounts whose posts it watches; empty: not tied to one (keywords, any story). */
+          accounts: [
+            ...new Set(
+              (watched.get(r.id) ?? [])
+                .map((id) => owners.get(id))
+                .filter((a): a is string => Boolean(a)),
+            ),
+          ],
         })),
+        /** For filtering by account: only when there's more than one. */
+        accounts: named.accounts,
       };
     });
 

@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, type SQL, sql } from 'drizzle-orm';
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import type { RouteDeps } from '../app';
@@ -37,6 +37,28 @@ export async function accountsOf(db: Db, workspaceId: string): Promise<Account[]
     })),
   ];
 }
+
+/** A filter by account: one or more account ids, comma-separated (an empty list is all). */
+export const accountIdsParam = z
+  .string()
+  .max(1000)
+  .optional()
+  .transform((s) => [
+    ...new Set(
+      (s ?? '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean),
+    ),
+  ])
+  .pipe(z.array(z.string().regex(/^[\w.-]{1,100}$/)).max(20));
+
+/** `column in (ids)` for a filter by account. */
+export const inAccounts = (column: SQL, ids: string[]) =>
+  sql`${column} in (${sql.join(
+    ids.map((id) => sql`${id}`),
+    sql`, `,
+  )})`;
 
 /** Which account someone talks to, named only once there's more than one to tell apart. */
 export async function accountNamer(db: Db, workspaceId: string) {
