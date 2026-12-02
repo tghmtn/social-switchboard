@@ -1,7 +1,14 @@
 import { type TriggerConfig, triggerOverlap } from '@social-switchboard/flow';
-import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
-import { ApiError, api, type InstagramMedia, type Trigger, useApi } from '../api';
+import {
+  ApiError,
+  api,
+  type InstagramMedia,
+  type InstagramSettings,
+  type Trigger,
+  useApi,
+} from '../api';
 import { Dialog, Field, FormError, Select, TextArea, Toggle } from '../ui';
 
 const MATCH_TEXT = { exact: '', contains: ' (anywhere)', starts_with: ' (starts with)' } as const;
@@ -215,14 +222,29 @@ export function TriggersEditor({
   published: boolean;
   onChange: () => void;
 }) {
-  const posts = useRecentPosts('/instagram/media');
+  // With more than one Instagram account, the picker shows one account's posts at a time.
+  const settings = useApi<InstagramSettings>('/instagram/settings');
+  const igAccounts = (settings.data?.accounts ?? []).filter((a) => a.status === 'connected');
+  const [account, setAccount] = useState<string>();
+  const posts = useRecentPosts('/instagram/media', true, account);
   const [platform, setPlatform] = useState<Platform>('instagram');
   const [type, setType] = useState<TriggerConfig['type']>('comment');
   // Stories are only asked for when a story trigger needs them (each look asks Instagram).
   const stories = useRecentPosts(
     '/instagram/stories',
     type === 'story_reply' || triggers.some((t) => t.config.type === 'story_reply'),
+    account,
   );
+  // Pictures for posts already picked, whichever account they're on.
+  const pickedIds = [
+    ...new Set(triggers.flatMap((t) => (t.config.type === 'comment' ? t.config.mediaIds : []))),
+  ].slice(0, 30);
+  const lookup = useApi<{ media: InstagramMedia[] }>(
+    pickedIds.length
+      ? `/instagram/media/lookup?${new URLSearchParams({ ids: pickedIds.join(',') })}`
+      : null,
+  );
+  const knownPosts = [...(lookup.data?.media ?? []), ...posts.seen];
   // Live triggers elsewhere, to warn when one here answers the same thing.
   const all = useApi<{ triggers: Trigger[] }>('/triggers');
   const others = (all.data?.triggers ?? []).filter(
@@ -367,7 +389,7 @@ export function TriggersEditor({
                     <dd className="flex flex-wrap items-center gap-2">
                       <PostStrip
                         ids={c.storyIds}
-                        posts={stories.items}
+                        posts={stories.seen}
                         every="Every story"
                         missing="Ended story"
                       />
@@ -400,7 +422,7 @@ export function TriggersEditor({
                   <>
                     <dt className="text-muted">Posts</dt>
                     <dd className="flex flex-wrap items-center gap-2">
-                      <PostStrip ids={c.mediaIds} posts={posts.items} />
+                      <PostStrip ids={c.mediaIds} posts={knownPosts} />
                       {posts.state !== 'not_connected' && (
                         <button
                           type="button"
@@ -526,7 +548,7 @@ export function TriggersEditor({
               </p>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
-                <PostStrip ids={picked} posts={posts.items} />
+                <PostStrip ids={picked} posts={knownPosts} />
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -551,7 +573,7 @@ export function TriggersEditor({
               </p>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
-                <PostStrip ids={pickedStories} posts={stories.items} every="Every story" />
+                <PostStrip ids={pickedStories} posts={stories.seen} every="Every story" />
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -657,41 +679,65 @@ export function TriggersEditor({
       <PostDialog
         request={choosing}
         posts={choosing?.kind === 'stories' ? stories : posts}
+        accounts={igAccounts}
+        account={account ?? igAccounts[0]?.igUserId}
+        onAccount={setAccount}
         onClose={() => setChoosing(undefined)}
       />
     </div>
   );
 }
 
-/** The account's posts (or stories), newest first, a page at a time, once `wanted`. */
-function useRecentPosts(path: '/instagram/media' | '/instagram/stories', wanted = true) {
+/**
+ * An account's posts (or stories), newest first, a page at a time, once `wanted`. No `account`:
+ * the first connected one. `seen` keeps every post loaded, from any account, for thumbnails.
+ */
+function useRecentPosts(
+  path: '/instagram/media' | '/instagram/stories',
+  wanted = true,
+  account?: string,
+) {
   const [items, setItems] = useState<InstagramMedia[]>([]);
+  const [seen, setSeen] = useState<InstagramMedia[]>([]);
   const [after, setAfter] = useState<string>();
   const [state, setState] = useState<'loading' | 'ready' | 'not_connected' | 'error'>('loading');
   const [error, setError] = useState<string>();
   const [loadingMore, setLoadingMore] = useState(false);
+  const shown = useRef(account);
+  shown.current = account;
 
   const load = useCallback(
     async (cursor?: string) => {
+      const query = new URLSearchParams();
+      if (cursor) query.set('after', cursor);
+      if (account) query.set('account', account);
+      const qs = query.toString();
       try {
         const page = await api<{ media: InstagramMedia[]; after?: string }>(
-          `${path}${cursor ? `?${new URLSearchParams({ after: cursor })}` : ''}`,
+          `${path}${qs ? `?${qs}` : ''}`,
         );
+        if (shown.current !== account) return; // switched to another account meanwhile
         setItems((prev) => (cursor ? [...prev, ...page.media] : page.media));
+        setSeen((prev) => [...new Map([...prev, ...page.media].map((m) => [m.id, m])).values()]);
         setAfter(page.after);
         setState('ready');
         setError(undefined);
       } catch (err) {
+        if (shown.current !== account) return;
         if (err instanceof ApiError && err.status === 409) return setState('not_connected');
         setError(err instanceof Error ? err.message : String(err));
         if (!cursor) setState('error');
       }
     },
-    [path],
+    [path, account],
   );
 
   useEffect(() => {
-    if (wanted) void load();
+    if (!wanted) return;
+    setItems([]);
+    setAfter(undefined);
+    setState('loading');
+    void load();
   }, [load, wanted]);
 
   async function loadMore() {
@@ -701,7 +747,7 @@ function useRecentPosts(path: '/instagram/media' | '/instagram/stories', wanted 
     setLoadingMore(false);
   }
 
-  return { items, after, state, error, loadingMore, loadMore };
+  return { items, seen, after, state, error, loadingMore, loadMore };
 }
 
 type RecentPosts = ReturnType<typeof useRecentPosts>;
@@ -780,10 +826,17 @@ function PostStrip({
 function PostDialog({
   request,
   posts,
+  accounts,
+  account,
+  onAccount,
   onClose,
 }: {
   request?: PostRequest;
   posts: RecentPosts;
+  /** The connected Instagram accounts; with more than one, a switch between them. */
+  accounts: InstagramSettings['accounts'];
+  account?: string;
+  onAccount: (igUserId: string) => void;
   onClose: () => void;
 }) {
   const [selected, setSelected] = useState<string[]>([]);
@@ -817,6 +870,22 @@ function PostDialog({
             ? 'Pick the stories this trigger watches. Instagram only shows stories from the last 24 hours, and a picked story stops getting replies once it ends. Pick none to answer replies to every story, including new ones.'
             : 'Pick the posts this trigger watches. Pick none to watch every post, including new ones.'}
         </p>
+        {accounts.length > 1 && (
+          <fieldset className="flex flex-wrap gap-2">
+            <legend className="sr-only">Account</legend>
+            {accounts.map((a) => (
+              <button
+                key={a.igUserId}
+                type="button"
+                aria-pressed={a.igUserId === account}
+                className={`btn btn-sm ${a.igUserId === account ? 'bg-surface-2 shadow-hard-sm' : ''}`}
+                onClick={() => onAccount(a.igUserId)}
+              >
+                @{a.username ?? a.name ?? a.igUserId}
+              </button>
+            ))}
+          </fieldset>
+        )}
         {posts.state === 'loading' && (
           <p className="text-[14px]">{stories ? 'Loading your stories…' : 'Loading your posts…'}</p>
         )}

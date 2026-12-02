@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { and, eq, inArray, max, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, max, sql } from 'drizzle-orm';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { RouteDeps } from '../app';
@@ -10,6 +10,7 @@ import type { Db } from '../db/client';
 import { instagramAccounts, messages, metaApps, webhookEvents } from '../db/schema';
 import { processWebhookEvents } from '../instagram/events';
 import * as graph from '../instagram/graph';
+import { postAccountsOf } from '../instagram/owners';
 import { accountFor, decryptOptional, metaAppFor, metaSecrets } from '../instagram/settings';
 import { parseSignedRequestAny } from '../meta';
 import { notFound, requireAdmin, requireWorkspace, who } from './guard';
@@ -583,11 +584,30 @@ export const instagramRoutes =
       return graph.checkFileUrl(url);
     });
 
+    /** The account a picker shows: the one asked for, or else the first connected. */
+    const pickerAccount = async (workspaceId: string, ref?: string) => {
+      if (!ref) return accountFor(db, workspaceId, null);
+      const [account] = await db
+        .select()
+        .from(instagramAccounts)
+        .where(
+          and(eq(instagramAccounts.workspaceId, workspaceId), eq(instagramAccounts.igUserId, ref)),
+        );
+      return account;
+    };
+    const pickerQuery = z.object({
+      after: z.string().max(500).optional(),
+      account: z
+        .string()
+        .regex(/^[0-9]{1,64}$/)
+        .optional(),
+    });
+
     /** Recent posts, for picking which post a comment trigger watches. `after` pages back. */
     app.get('/instagram/media', async (req, reply) => {
       const { workspace } = who(req);
-      const { after } = z.object({ after: z.string().max(500).optional() }).parse(req.query);
-      const account = await accountFor(db, workspace.id, null);
+      const { after, account: ref } = pickerQuery.parse(req.query);
+      const account = await pickerAccount(workspace.id, ref);
       const token = account ? decryptOptional(config.appSecret, account.accessTokenEnc) : undefined;
       if (!account || !token) return reply.code(409).send({ error: 'not_connected' });
       try {
@@ -608,7 +628,8 @@ export const instagramRoutes =
     /** Stories from the last 24 hours, for picking which one a story reply trigger watches. */
     app.get('/instagram/stories', async (req, reply) => {
       const { workspace } = who(req);
-      const account = await accountFor(db, workspace.id, null);
+      const { account: ref } = pickerQuery.parse(req.query);
+      const account = await pickerAccount(workspace.id, ref);
       const token = account ? decryptOptional(config.appSecret, account.accessTokenEnc) : undefined;
       if (!account || !token) return reply.code(409).send({ error: 'not_connected' });
       try {
@@ -637,28 +658,46 @@ export const instagramRoutes =
             .pipe(z.array(z.string().regex(/^[0-9A-Za-z_]{1,64}$/)).max(30)),
         })
         .parse(req.query);
-      const account = await accountFor(db, workspace.id, null);
-      const token = account ? decryptOptional(config.appSecret, account.accessTokenEnc) : undefined;
-      if (!account || !token) return reply.code(409).send({ error: 'not_connected' });
-      const host = account.apiHost === 'facebook' ? 'facebook' : 'instagram';
+      const accounts = (
+        await db
+          .select()
+          .from(instagramAccounts)
+          .where(
+            and(
+              eq(instagramAccounts.workspaceId, workspace.id),
+              eq(instagramAccounts.status, 'connected'),
+            ),
+          )
+          .orderBy(asc(instagramAccounts.connectedAt))
+      )
+        .map((a) => ({ ...a, token: decryptOptional(config.appSecret, a.accessTokenEnc) }))
+        .filter((a) => a.token);
+      if (accounts.length === 0) return reply.code(409).send({ error: 'not_connected' });
+      // Facebook Page posts (page_post ids) aren't Instagram media; they go without a picture.
+      const posts = ids.filter((id) => !id.includes('_'));
+      // Each post is asked about with its own account's token.
+      const owners =
+        accounts.length > 1
+          ? await postAccountsOf(db, config.appSecret, workspace.id, posts)
+          : new Map<string, string>();
       const now = Date.now();
       const found = await Promise.all(
-        // Facebook Page posts (page_post ids) aren't Instagram media; they go without a picture.
-        ids
-          .filter((id) => !id.includes('_'))
-          .map(async (id) => {
-            const key = `${account.id}:${id}`;
-            const cached = postCache.get(key);
-            if (cached && now - cached.at < POST_CACHE_MS) return cached.post;
-            try {
-              const post = postSummary(await graph.mediaById(token, host, id));
-              postCache.set(key, { at: now, post });
-              if (postCache.size > 500) postCache.delete(postCache.keys().next().value ?? '');
-              return post;
-            } catch {
-              return undefined; // deleted, or not this account's: no picture
-            }
-          }),
+        posts.map(async (id) => {
+          const account = accounts.find((a) => a.igUserId === owners.get(id)) ?? accounts[0];
+          if (!account?.token) return undefined;
+          const host = account.apiHost === 'facebook' ? 'facebook' : 'instagram';
+          const key = `${account.id}:${id}`;
+          const cached = postCache.get(key);
+          if (cached && now - cached.at < POST_CACHE_MS) return cached.post;
+          try {
+            const post = postSummary(await graph.mediaById(account.token, host, id));
+            postCache.set(key, { at: now, post });
+            if (postCache.size > 500) postCache.delete(postCache.keys().next().value ?? '');
+            return post;
+          } catch {
+            return undefined; // deleted, or not this account's: no picture
+          }
+        }),
       );
       return { media: found.filter((m) => m !== undefined) };
     });

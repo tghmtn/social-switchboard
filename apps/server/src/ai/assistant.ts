@@ -78,8 +78,16 @@ export const TOOLS: Tool[] = [
   {
     name: 'list_posts',
     description:
-      'Recent Instagram posts (id, caption, kind, date, link), newest first, for comment triggers on specific posts.',
-    input_schema: anyObject,
+      'Recent Instagram posts (id, account, caption, kind, date, link), newest first, for comment triggers on specific posts. Every connected account unless `account` names one.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        account: {
+          type: 'string',
+          description: 'Optional: just this account’s posts, by @username',
+        },
+      },
+    },
   },
   {
     name: 'find_contacts',
@@ -232,6 +240,7 @@ export const PAGE_PATH =
 const inputs = {
   get_flow: z.object({ flowId: z.string().min(1) }),
   find_contacts: z.object({ query: z.string().max(200) }),
+  list_posts: z.object({ account: z.string().max(100).optional() }),
   get_contact_history: z.object({ contactId: z.string().min(1) }),
   check_file_link: z.object({ url: z.string().min(1).max(2000) }),
   open_page: z.object({ path: z.string().regex(PAGE_PATH) }),
@@ -477,15 +486,37 @@ async function runTool(
       );
     }
     case 'list_posts': {
-      const r = await api('GET', '/api/instagram/media');
-      if (r.status !== 200) return err(failed(r));
-      const media = (r.body as { media: Record<string, unknown>[] }).media.map((m) => ({
-        id: m.id,
-        caption: short(m.caption, 120),
-        kind: m.kind,
-        date: m.timestamp,
-        link: m.permalink,
-      }));
+      const input = parse(inputs.list_posts);
+      if (!input) return badInput;
+      const ig = await api('GET', '/api/instagram/settings');
+      if (ig.status !== 200) return err(failed(ig));
+      const wanted = input.account?.replace(/^@/, '').toLowerCase();
+      const accounts = (
+        (ig.body as { accounts?: { igUserId: string; username: string | null; status: string }[] })
+          .accounts ?? []
+      ).filter(
+        (a) => a.status === 'connected' && (!wanted || a.username?.toLowerCase() === wanted),
+      );
+      if (accounts.length === 0)
+        return err(wanted ? `No connected account @${wanted}.` : 'No Instagram account connected.');
+      // Each account's own posts: a post belongs to one account.
+      const media = [];
+      for (const a of accounts) {
+        const r = await api(
+          'GET',
+          `/api/instagram/media?${new URLSearchParams({ account: a.igUserId })}`,
+        );
+        if (r.status !== 200) return err(failed(r));
+        for (const m of (r.body as { media: Record<string, unknown>[] }).media)
+          media.push({
+            id: m.id,
+            account: `@${a.username ?? a.igUserId}`,
+            caption: short(m.caption, 120),
+            kind: m.kind,
+            date: m.timestamp,
+            link: m.permalink,
+          });
+      }
       return ok(media, 'Looked at the posts');
     }
     case 'find_contacts': {

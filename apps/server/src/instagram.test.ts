@@ -284,6 +284,7 @@ describe('attachments people send', () => {
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 const IG_ID = '17841400000000001';
+const SECOND_IG = '17841400000000099';
 const IG_SECRET = 'a'.repeat(32);
 const FB_SECRET = 'b'.repeat(32);
 
@@ -360,6 +361,8 @@ describe.skipIf(!databaseUrl)('Instagram end to end (fake Meta)', () => {
         });
       if (path === '/gone')
         return json({ error: { message: 'Unsupported get request.', code: 100 } }, 400);
+      if (path === `/${SECOND_IG}/media`)
+        return json({ data: [{ id: 's1', media_type: 'IMAGE', media_url: 'z' }] });
       if (path === `/${IG_ID}/media`)
         return url.searchParams.get('after') === 'c1'
           ? json({ data: [{ id: 'm2', media_type: 'IMAGE', media_url: 'y' }] })
@@ -640,6 +643,22 @@ describe.skipIf(!databaseUrl)('Instagram end to end (fake Meta)', () => {
         thumbnail: 'https://cdn.example.test/m9.jpg',
       }),
     ]);
+    // With a second account, the picker asks for that account's posts by name.
+    await db.insert(instagramAccounts).values({
+      workspaceId: account?.workspaceId as string,
+      igUserId: SECOND_IG,
+      username: 'second',
+      apiHost: 'facebook',
+      accessTokenEnc: account?.accessTokenEnc as string,
+    });
+    const second = await call<{ media: { id: string }[] }>(
+      'GET',
+      `/api/instagram/media?account=${SECOND_IG}`,
+    );
+    expect(second.body.media.map((m) => m.id)).toEqual(['s1']);
+    const first = await call<{ media: { id: string }[] }>('GET', '/api/instagram/media');
+    expect(first.body.media.map((m) => m.id)).toEqual(['m1']);
+    await db.delete(instagramAccounts).where(eq(instagramAccounts.igUserId, SECOND_IG));
 
     // A comment signed with the Meta app secret becomes a private reply through graph.facebook.com.
     const { body } = await call<{ flow: { id: string } }>('POST', '/api/flows', {
