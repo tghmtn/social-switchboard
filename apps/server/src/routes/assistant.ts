@@ -456,31 +456,46 @@ export const assistantRoutes =
                   ? `Change ${flowName(input)}${input.name ? `, renamed “${String(input.name)}”` : ''}`
                   : b.name === 'add_trigger'
                     ? `Add what starts ${flowName(input)}`
-                    : b.name === 'set_trigger_enabled'
-                      ? `Turn ${input.enabled ? 'on' : 'off'} what starts an automation`
-                      : b.name === 'answer_earlier_comments'
-                        ? `Send ${flowName(input)} to people who commented earlier`
-                        : b.name === 'publish_flow'
-                          ? `Publish ${flowName(input)}`
-                          : b.name === 'open_page'
-                            ? `Opened ${pageName(String(input.path ?? ''))}`
-                            : (READ_LABELS[b.name] ?? b.name);
+                    : b.name === 'set_trigger_accounts'
+                      ? 'Change which accounts start an automation'
+                      : b.name === 'set_trigger_enabled'
+                        ? `Turn ${input.enabled ? 'on' : 'off'} what starts an automation`
+                        : b.name === 'answer_earlier_comments'
+                          ? `Send ${flowName(input)} to people who commented earlier`
+                          : b.name === 'publish_flow'
+                            ? `Publish ${flowName(input)}`
+                            : b.name === 'open_page'
+                              ? `Opened ${pageName(String(input.path ?? ''))}`
+                              : (READ_LABELS[b.name] ?? b.name);
             const detail =
               graph && Array.isArray(graph.nodes)
                 ? describeGraph(graph)
                 : b.name === 'add_trigger' && input.config
-                  ? [describeTrigger(input.config as Record<string, unknown>)]
-                  : b.name === 'publish_flow'
-                    ? ['Its triggers start answering real people.']
-                    : b.name === 'answer_earlier_comments'
-                      ? [
-                          'Each gets the DM a new commenter gets. Up to 150 people, oldest comment first.',
-                        ]
-                      : b.name === 'set_trigger_enabled' && triggerText.has(String(input.triggerId))
-                        ? [String(triggerText.get(String(input.triggerId)))]
-                        : b.name === 'find_contacts' && input.query
-                          ? [`“${String(input.query)}”`]
-                          : [];
+                  ? [
+                      `${describeTrigger(input.config as Record<string, unknown>)}${
+                        Array.isArray(input.accounts) && input.accounts.length
+                          ? `, on ${input.accounts.join(' and ')} only`
+                          : ''
+                      }`,
+                    ]
+                  : b.name === 'set_trigger_accounts' && Array.isArray(input.accounts)
+                    ? [
+                        input.accounts.length
+                          ? `Only ${input.accounts.join(' and ')}`
+                          : 'Every connected account',
+                      ]
+                    : b.name === 'publish_flow'
+                      ? ['Its triggers start answering real people.']
+                      : b.name === 'answer_earlier_comments'
+                        ? [
+                            'Each gets the DM a new commenter gets. Up to 150 people, oldest comment first.',
+                          ]
+                        : b.name === 'set_trigger_enabled' &&
+                            triggerText.has(String(input.triggerId))
+                          ? [String(triggerText.get(String(input.triggerId)))]
+                          : b.name === 'find_contacts' && input.query
+                            ? [`“${String(input.query)}”`]
+                            : [];
             const item: Extract<Item, { type: 'tool' }> = {
               type: 'tool',
               id: b.id,

@@ -5,7 +5,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from './app';
 import { loadConfig } from './config';
 import { createDb, runMigrations } from './db/client';
-import { contactAvatars, contacts, instagramAccounts, messages, webhookEvents } from './db/schema';
+import {
+  contactAvatars,
+  contacts,
+  instagramAccounts,
+  messages,
+  triggers,
+  webhookEvents,
+} from './db/schema';
 import { attachmentLine, attachmentParts, attachmentsOf } from './instagram/attachments';
 import { toInstagramMessages } from './instagram/channel';
 import { isPdfUrl, setHttp } from './instagram/graph';
@@ -1005,6 +1012,76 @@ describe.skipIf(!databaseUrl)('Instagram end to end (fake Meta)', () => {
       url: 'https://files.example.test/Sling%20Inspection.pdf?sig=1',
     });
     expect(pdf.body).toEqual({ pdf: true, name: 'Sling Inspection.pdf' });
+  });
+
+  it('answers a trigger limited to one account only on that account', async () => {
+    await connect();
+    const { body } = await call<{ flow: { id: string } }>('POST', '/api/flows', {
+      name: 'Hello',
+      starter: 'blank',
+    });
+    await call('PUT', `/api/flows/${body.flow.id}/draft`, {
+      graph: {
+        nodes: [
+          { id: 'start', type: 'start' },
+          { id: 'a', type: 'message', data: { parts: [{ type: 'text', text: 'Hi!' }] } },
+        ],
+        edges: [{ id: 'e1', source: 'start', sourceHandle: 'next', target: 'a' }],
+      },
+    });
+    await call('POST', `/api/flows/${body.flow.id}/publish`, {});
+    const config = { type: 'keyword', keywords: ['hello'], match: 'exact' };
+    // Only this workspace's accounts.
+    const stranger = await call('POST', '/api/triggers', {
+      flowId: body.flow.id,
+      config,
+      accounts: ['999'],
+    });
+    expect(stranger.status).toBe(404);
+    // Not one of this workspace's accounts either.
+    const other = await call('POST', '/api/triggers', {
+      flowId: body.flow.id,
+      config,
+      accounts: [SECOND_IG],
+    });
+    expect(other.status).toBe(404);
+    const mine = await call<{ trigger: { id: string; accounts: string[] | null } }>(
+      'POST',
+      '/api/triggers',
+      { flowId: body.flow.id, config, accounts: [IG_ID] },
+    );
+    expect(mine.body.trigger.accounts).toEqual([IG_ID]);
+
+    const sends = () => calls.filter((c) => c.url.pathname.endsWith('/messages'));
+    const dm = (mid: string) => ({
+      object: 'instagram',
+      entry: [
+        {
+          id: IG_ID,
+          messaging: [
+            {
+              sender: { id: 'fan-igsid' },
+              recipient: { id: IG_ID },
+              message: { mid, text: 'hello' },
+            },
+          ],
+        },
+      ],
+    });
+    calls = [];
+    await webhook(dm('in-a'));
+    await settled();
+    expect(sends()).toHaveLength(1);
+
+    // Limited to another account: this one's DMs go unanswered.
+    await db
+      .update(triggers)
+      .set({ accounts: ['17841400000000777'] })
+      .where(eq(triggers.id, mine.body.trigger.id));
+    calls = [];
+    await webhook(dm('in-b'));
+    await settled();
+    expect(sends()).toHaveLength(0);
   });
 
   it('handles a DM once, even when another delivery starts a pass mid-way', async () => {

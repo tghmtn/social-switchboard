@@ -58,6 +58,8 @@ export type TriggerType = TriggerConfig['type'];
 
 export type TriggerEvent = {
   channel: string;
+  /** Which connected account it arrived on (an Instagram account's id, a Facebook Page's id). */
+  accountRef?: string;
   text?: string;
   ref?: string;
   /** A reply to one of the account's stories, or a mention in theirs. */
@@ -65,11 +67,16 @@ export type TriggerEvent = {
   isNewContact: boolean;
 };
 export type StoryEvent = { kind: 'reply' | 'mention'; id?: string };
-type Matchable = { config: TriggerConfig; channels?: string[] | null };
+type Matchable = { config: TriggerConfig; channels?: string[] | null; accounts?: string[] | null };
 
-/** Whether a trigger listens on this channel. Test chat stands in for every channel. */
-const listensOn = (t: Matchable, channel: string) =>
-  !t.channels?.length || channel === 'simulator' || t.channels.includes(channel);
+/**
+ * Whether a trigger listens on this channel and account. Test chat stands in for every channel
+ * and account.
+ */
+const listensOn = (t: Matchable, channel: string, accountRef?: string) =>
+  channel === 'simulator' ||
+  ((!t.channels?.length || t.channels.includes(channel)) &&
+    (!t.accounts?.length || (accountRef !== undefined && t.accounts.includes(accountRef))));
 
 // Ignore case, extra spaces and surrounding punctuation, so "Workshop!" matches "WORKSHOP".
 const EDGES = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
@@ -110,7 +117,7 @@ export function matchTrigger<T extends Matchable>(
   triggers: T[],
   event: TriggerEvent,
 ): T | undefined {
-  const eligible = triggers.filter((t) => listensOn(t, event.channel));
+  const eligible = triggers.filter((t) => listensOn(t, event.channel, event.accountRef));
   const ofType = <K extends TriggerType>(type: K) =>
     eligible.filter(
       (t): t is T & { config: Extract<TriggerConfig, { type: K }> } => t.config.type === type,
@@ -148,6 +155,8 @@ export function matchTrigger<T extends Matchable>(
 export function triggerOverlap(a: Matchable, b: Matchable): string | undefined {
   if (a.channels?.length && b.channels?.length && !a.channels.some((c) => b.channels?.includes(c)))
     return undefined;
+  if (a.accounts?.length && b.accounts?.length && !a.accounts.some((c) => b.accounts?.includes(c)))
+    return undefined;
   const x = a.config;
   const y = b.config;
   if (x.type === 'welcome' && y.type === 'welcome') return 'first messages';
@@ -180,7 +189,7 @@ export function triggerOverlap(a: Matchable, b: Matchable): string | undefined {
   return undefined;
 }
 
-export type CommentEvent = { channel: string; text: string; mediaId?: string };
+export type CommentEvent = { channel: string; text: string; mediaId?: string; accountRef?: string };
 
 /**
  * Picks the trigger for a comment. Triggers set up for this specific post win over "any post"
@@ -192,7 +201,7 @@ export function matchCommentTrigger<T extends Matchable>(
 ): T | undefined {
   const candidates = triggers.filter(
     (t): t is T & { config: Extract<TriggerConfig, { type: 'comment' }> } =>
-      t.config.type === 'comment' && listensOn(t, event.channel),
+      t.config.type === 'comment' && listensOn(t, event.channel, event.accountRef),
   );
   const matchesText = (c: Extract<TriggerConfig, { type: 'comment' }>) =>
     c.keywords.length === 0 || keywordMatches(c, event.text);

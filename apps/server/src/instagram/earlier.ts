@@ -66,6 +66,7 @@ export async function earlierComments(
       id: triggers.id,
       config: triggers.config,
       channels: triggers.channels,
+      accounts: triggers.accounts,
       enabled: triggers.enabled,
       published: flows.publishedVersionId,
       disabledAt: flows.disabledAt,
@@ -99,7 +100,10 @@ export async function earlierComments(
         account: accounts.find((a) => a.igUserId === owners.get(mediaId)) ?? first,
       });
   } else {
-    for (const account of accounts) {
+    // Only the accounts it listens on.
+    for (const account of accounts.filter(
+      (a) => !row.accounts?.length || row.accounts.includes(a.igUserId),
+    )) {
       const { media } = await recentMedia(account.token, account.host, account.igUserId);
       for (const m of media)
         if (m.timestamp && now.getTime() - Date.parse(m.timestamp) < RECENT_POSTS_MS)
@@ -110,7 +114,12 @@ export async function earlierComments(
   // Every live comment trigger, as a new comment would see them: a comment goes to whichever
   // one takes it, which isn't always this one.
   const live = await db
-    .select({ id: triggers.id, config: triggers.config, channels: triggers.channels })
+    .select({
+      id: triggers.id,
+      config: triggers.config,
+      channels: triggers.channels,
+      accounts: triggers.accounts,
+    })
     .from(triggers)
     .innerJoin(flows, eq(flows.id, triggers.flowId))
     .where(
@@ -143,6 +152,7 @@ export async function earlierComments(
           channel: 'instagram',
           text: c.text ?? '',
           mediaId,
+          accountRef: account.igUserId,
         });
         if (taken?.id !== row.id) continue;
         if (now.getTime() - Date.parse(c.timestamp) > WINDOW_MS) {

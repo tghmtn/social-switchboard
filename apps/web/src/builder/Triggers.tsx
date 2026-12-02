@@ -2,6 +2,7 @@ import { type TriggerConfig, triggerOverlap } from '@social-switchboard/flow';
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import {
+  type AccountRef,
   ApiError,
   api,
   type InstagramMedia,
@@ -69,6 +70,15 @@ const platformText = (channels: string[] | null) =>
   channels?.length
     ? channels.map((c) => (c in PLATFORMS ? PLATFORMS[c as Platform] : c)).join(' and ')
     : PLATFORMS.all;
+
+/** An account as a trigger names it: @handle for Instagram, the Page's name for Facebook. */
+const accountLabel = (a: AccountRef, both: boolean) =>
+  a.channel === 'instagram'
+    ? `@${a.name}${both ? ' (Instagram)' : ''}`
+    : `${a.name}${both ? ' (Facebook Page)' : ''}`;
+/** The accounts a trigger on this platform could listen on. */
+const accountsOn = (all: AccountRef[], p: Platform) =>
+  all.filter((a) => (p === 'all' ? a.channel !== 'webchat' : a.channel === p));
 
 const MATCH_LABEL = {
   exact: 'the whole message',
@@ -195,6 +205,93 @@ function KeywordsRow({
             )}{' '}
             <button type="button" className="linkbtn text-[13px]" onClick={() => setEditing(true)}>
               Change
+            </button>
+          </>
+        )}
+      </dd>
+    </>
+  );
+}
+
+/** A comment trigger's public replies, every variation shown, with a Change link to edit them. */
+function RepliesRow({
+  id,
+  config,
+  onChange,
+}: {
+  id: string;
+  config: Extract<TriggerConfig, { type: 'comment' }>;
+  onChange: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [error, setError] = useState<string>();
+
+  async function save(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const publicReplies = splitList(new FormData(e.currentTarget).get('publicReplies'), /\n/);
+    if (publicReplies.length > 10) return setError('Up to 10 variations.');
+    if (publicReplies.some((r) => r.length > 300))
+      return setError('Each reply can be up to 300 characters.');
+    try {
+      await api(`/triggers/${id}`, { config: { ...config, publicReplies } }, 'PATCH');
+      setEditing(false);
+      setError(undefined);
+      onChange();
+    } catch {
+      setError('Couldn’t save the replies.');
+    }
+  }
+
+  return (
+    <>
+      <dt className="self-start text-muted">Reply</dt>
+      <dd className="break-words">
+        {editing ? (
+          <form onSubmit={save} className="grid gap-2">
+            <textarea
+              name="publicReplies"
+              className="input"
+              rows={Math.max(3, config.publicReplies.length + 1)}
+              aria-label="Public replies under the comment, one per line"
+              defaultValue={config.publicReplies.join('\n')}
+              placeholder={'Check your DMs! 📩\nSent you a message 💌'}
+              // biome-ignore lint/a11y/noAutofocus: opened by the Change button just pressed
+              autoFocus
+            />
+            <p className="text-[13px] text-muted">
+              One per line; each comment gets one, picked at random. Leave it empty for no public
+              reply.
+            </p>
+            <FormError message={error} />
+            <div className="flex gap-2">
+              <button type="submit" className="btn btn-sm btn-primary">
+                Save
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setEditing(false);
+                  setError(undefined);
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        ) : (
+          <>
+            {config.publicReplies.length ? (
+              <ul className="grid gap-0.5">
+                {config.publicReplies.map((r) => (
+                  <li key={r}>“{r}”</li>
+                ))}
+              </ul>
+            ) : (
+              <span className="text-muted">No public reply </span>
+            )}
+            <button type="button" className="linkbtn text-[13px]" onClick={() => setEditing(true)}>
+              {config.publicReplies.length ? 'Change' : 'Add one'}
             </button>
           </>
         )}
@@ -338,9 +435,22 @@ export function TriggersEditor({
     .sort((a, b) => a.connectedAt.localeCompare(b.connectedAt));
   const [chosenAccount, setAccount] = useState<string>();
   const account = chosenAccount ?? igAccounts[0]?.igUserId;
-  // "Any post" means every account's posts, which isn't obvious with more than one.
-  const handles = igAccounts.map((a) => `@${a.username ?? a.igUserId}`).join(' and ');
-  const everyPost = igAccounts.length > 1 ? `Every post on ${handles}` : 'Every post';
+  // Every connected account, for limiting a trigger to one of them.
+  const allAccounts = useApi<{ accounts: AccountRef[] }>('/accounts').data?.accounts ?? [];
+  const [formAccount, setFormAccount] = useState('');
+  /**
+   * "Any post" means every post of the accounts a trigger listens on, which isn't obvious with
+   * more than one: "Every post on @a and @b", plus the Pages when it's on Facebook too.
+   */
+  const everyPostOn = (accounts: string[] | null, p: Platform) => {
+    const limited = accounts?.length
+      ? allAccounts.filter((a) => accounts.includes(a.id))
+      : accountsOn(allAccounts, p);
+    const ig = limited.filter((a) => a.channel === 'instagram');
+    const pages = p !== 'instagram' && limited.some((a) => a.channel === 'facebook');
+    const on = ig.length ? ` on ${ig.map((a) => `@${a.name}`).join(' and ')}` : '';
+    return `Every post${on}${pages ? ', and on your Facebook Pages' : ''}`;
+  };
   const posts = useRecentPosts('/instagram/media', true, account);
   const [platform, setPlatform] = useState<Platform>('instagram');
   const [type, setType] = useState<TriggerConfig['type']>('comment');
@@ -373,6 +483,7 @@ export function TriggersEditor({
   function choosePlatform(p: Platform) {
     setPlatform(p);
     if (!TYPES_ON[p].includes(type)) setType(TYPES_ON[p][0] ?? 'keyword');
+    if (!accountsOn(allAccounts, p).some((a) => a.id === formAccount)) setFormAccount('');
   }
   const [choosing, setChoosing] = useState<PostRequest>();
 
@@ -424,19 +535,22 @@ export function TriggersEditor({
       default:
         config = { type };
     }
+    // Limited to one account, unless it watches particular posts (those say whose they are).
+    const accounts =
+      formAccount && !(config.type === 'comment' && config.mediaIds.length) ? [formAccount] : null;
     if (
       config.type === 'comment' &&
       platform !== 'facebook' &&
       config.mediaIds.length === 0 &&
       config.keywords.length === 0 &&
       !window.confirm(
-        `This answers every comment on every post${igAccounts.length > 1 ? ` of ${handles}` : ''}${platform === 'all' ? ', and on your Facebook Pages' : ''}. Add it anyway?`,
+        `This answers every comment: ${everyPostOn(accounts, platform).toLowerCase()}. Add it anyway?`,
       )
     )
       return;
     setError(undefined);
     try {
-      await api('/triggers', { flowId, config, channels: channelsFor(platform) });
+      await api('/triggers', { flowId, config, channels: channelsFor(platform), accounts });
       formEl.reset();
       setPicked([]);
       setPickedStories([]);
@@ -510,11 +624,15 @@ export function TriggersEditor({
                         id={`platform-${t.id}`}
                         className="input w-auto py-1 text-[14px]"
                         value={platformOf(t.channels)}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const p = e.target.value as Platform;
+                          // An account that isn't on the new platform would never hear anything.
+                          const on = accountsOn(allAccounts, p).map((a) => a.id);
                           change(`/triggers/${t.id}`, {
-                            channels: channelsFor(e.target.value as Platform),
-                          })
-                        }
+                            channels: channelsFor(p),
+                            ...(t.accounts?.some((a) => !on.includes(a)) ? { accounts: null } : {}),
+                          });
+                        }}
                       >
                         {platformsFor(c.type).map((p) => (
                           <option key={p} value={p}>
@@ -573,7 +691,7 @@ export function TriggersEditor({
                       <PostStrip
                         ids={c.mediaIds}
                         posts={knownPosts}
-                        every={`${everyPost}${t.channels?.length ? '' : ', and your Facebook Pages'}`}
+                        every={everyPostOn(t.accounts, platformOf(t.channels))}
                       />
                       {posts.state !== 'not_connected' && (
                         <button
@@ -600,6 +718,44 @@ export function TriggersEditor({
                     </dd>
                   </>
                 )}
+                {accountsOn(allAccounts, platformOf(t.channels)).length > 1 &&
+                  !(c.type === 'comment' && c.mediaIds.length > 0) && (
+                    <>
+                      <dt className="text-muted">
+                        <label htmlFor={`account-${t.id}`}>Account</label>
+                      </dt>
+                      <dd>
+                        <select
+                          id={`account-${t.id}`}
+                          className="input w-auto max-w-full py-1 text-[14px]"
+                          value={
+                            t.accounts?.length === 1
+                              ? t.accounts[0]
+                              : t.accounts?.length
+                                ? 'several'
+                                : ''
+                          }
+                          onChange={(e) =>
+                            change(`/triggers/${t.id}`, {
+                              accounts: e.target.value ? [e.target.value] : null,
+                            })
+                          }
+                        >
+                          <option value="">Every account</option>
+                          {(t.accounts?.length ?? 0) > 1 && (
+                            <option value="several" disabled>
+                              Several accounts
+                            </option>
+                          )}
+                          {accountsOn(allAccounts, platformOf(t.channels)).map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {accountLabel(a, platformOf(t.channels) === 'all')}
+                            </option>
+                          ))}
+                        </select>
+                      </dd>
+                    </>
+                  )}
                 {(c.type === 'comment' || c.type === 'keyword' || c.type === 'story_reply') && (
                   <KeywordsRow id={t.id} config={c} onChange={onChange} />
                 )}
@@ -622,16 +778,7 @@ export function TriggersEditor({
                     </dd>
                   </>
                 )}
-                {c.type === 'comment' && c.publicReplies.length > 0 && (
-                  <>
-                    <dt className="text-muted">Reply</dt>
-                    <dd className="break-words">
-                      {c.publicReplies.length === 1
-                        ? `“${c.publicReplies[0]}”`
-                        : `${c.publicReplies.length} variations`}
-                    </dd>
-                  </>
-                )}
+                {c.type === 'comment' && <RepliesRow id={t.id} config={c} onChange={onChange} />}
                 {c.type === 'ref' && (
                   <>
                     <dt className="text-muted">Ref</dt>
@@ -687,6 +834,25 @@ export function TriggersEditor({
             </option>
           ))}
         </Select>
+        {accountsOn(allAccounts, platform).length > 1 && !(type === 'comment' && picked.length) && (
+          <Select
+            label="On which account"
+            value={formAccount}
+            onChange={(e) => setFormAccount(e.target.value)}
+            hint={
+              formAccount
+                ? 'Only messages and comments to this account start it.'
+                : 'Messages and comments to any of your accounts start it.'
+            }
+          >
+            <option value="">Every account</option>
+            {accountsOn(allAccounts, platform).map((a) => (
+              <option key={a.id} value={a.id}>
+                {accountLabel(a, platform === 'all')}
+              </option>
+            ))}
+          </Select>
+        )}
 
         {type === 'comment' && platform === 'facebook' && (
           <p className="text-[13px] text-muted">
@@ -706,7 +872,7 @@ export function TriggersEditor({
                 <PostStrip
                   ids={picked}
                   posts={knownPosts}
-                  every={`${everyPost}${platform === 'all' ? ', and your Facebook Pages' : ''}`}
+                  every={everyPostOn(formAccount ? [formAccount] : null, platform)}
                 />
                 <button
                   type="button"

@@ -342,6 +342,7 @@ export async function receiveComment(deps: RuntimeDeps, input: InboundComment) {
         id: triggers.id,
         config: triggers.config,
         channels: triggers.channels,
+        accounts: triggers.accounts,
         versionId: flows.publishedVersionId,
       })
       .from(triggers)
@@ -360,6 +361,7 @@ export async function receiveComment(deps: RuntimeDeps, input: InboundComment) {
       channel: input.channel,
       text: input.text,
       mediaId: input.mediaId,
+      accountRef: input.accountRef,
     });
     const version = trigger?.versionId
       ? await loadVersion(tx, input.workspaceId, trigger.versionId)
@@ -473,6 +475,7 @@ async function route(ctx: Ctx, input: Inbound, isNew: boolean) {
       id: triggers.id,
       config: triggers.config,
       channels: triggers.channels,
+      accounts: triggers.accounts,
       versionId: flows.publishedVersionId,
     })
     .from(triggers)
@@ -489,6 +492,7 @@ async function route(ctx: Ctx, input: Inbound, isNew: boolean) {
     .orderBy(asc(triggers.position), asc(triggers.createdAt));
   const trigger = matchTrigger(rows, {
     channel: ctx.channel,
+    accountRef: input.accountRef,
     text: input.text,
     ref: input.ref,
     story: input.story,

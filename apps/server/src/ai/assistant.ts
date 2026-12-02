@@ -51,6 +51,12 @@ const graphSchema = {
   required: ['nodes', 'edges'],
 };
 const id = (description: string) => ({ type: 'string', description });
+const ACCOUNTS_PARAM = {
+  type: 'array',
+  items: { type: 'string' },
+  description:
+    'Which connected accounts it listens on, by @username (Instagram) or Page name (Facebook), as get_overview lists them. Leave it out (or empty) for every account.',
+};
 
 export const TOOLS: Tool[] = [
   {
@@ -210,8 +216,19 @@ export const TOOLS: Tool[] = [
           items: { type: 'string', enum: ['instagram', 'facebook', 'webchat'] },
           description: 'Which platforms it listens on. Leave it out for every platform.',
         },
+        accounts: ACCOUNTS_PARAM,
       },
       required: ['flowId', 'config'],
+    },
+  },
+  {
+    name: 'set_trigger_accounts',
+    description:
+      'Proposes limiting an existing trigger to some of the connected accounts, or (with an empty list) letting it listen on every account. The person approves it first.',
+    input_schema: {
+      type: 'object',
+      properties: { triggerId: id('The trigger id'), accounts: ACCOUNTS_PARAM },
+      required: ['triggerId', 'accounts'],
     },
   },
   {
@@ -252,6 +269,7 @@ export const CHANGING_TOOLS = new Set([
   'create_flow',
   'update_flow',
   'add_trigger',
+  'set_trigger_accounts',
   'set_trigger_enabled',
   'answer_earlier_comments',
   'publish_flow',
@@ -294,8 +312,13 @@ const inputs = {
       .array(z.enum(['instagram', 'facebook', 'webchat']))
       .min(1)
       .optional(),
+    accounts: z.array(z.string().max(200)).max(10).optional(),
   }),
   set_trigger_enabled: z.object({ triggerId: z.string().min(1), enabled: z.boolean() }),
+  set_trigger_accounts: z.object({
+    triggerId: z.string().min(1),
+    accounts: z.array(z.string().max(200)).max(10),
+  }),
   publish_flow: z.object({ flowId: z.string().min(1) }),
 };
 
@@ -438,6 +461,38 @@ const failed = (r: { status: number; body: unknown }) => {
   return `The app refused this (${r.status}): ${b?.error ?? 'error'}${issues?.length ? `\n${issues.join('\n')}` : ''}`;
 };
 
+/** The connected accounts, named as the person knows them: @username, or the Page's name. */
+async function accountNames(api: ApiCall) {
+  const r = await api('GET', '/api/accounts');
+  const list =
+    r.status === 200
+      ? (r.body as { accounts: { id: string; channel: string; name: string }[] }).accounts
+      : [];
+  const label = (a: { channel: string; name: string }) =>
+    a.channel === 'instagram' ? `@${a.name}` : `${a.name} (Facebook Page)`;
+  return { list, label, byId: new Map(list.map((a) => [a.id, label(a)])) };
+}
+
+/** Account names (as get_overview gives them) to the ids triggers use; a string: what's wrong. */
+async function accountIds(api: ApiCall, names: string[] | undefined) {
+  if (!names?.length) return null;
+  const { list, label } = await accountNames(api);
+  const plain = (s: string) =>
+    s
+      .trim()
+      .replace(/^@/, '')
+      .replace(/\s*\(facebook page\)$/i, '')
+      .toLowerCase();
+  const ids: string[] = [];
+  for (const name of names) {
+    const found = list.find((a) => plain(a.name) === plain(name));
+    if (!found)
+      return `There's no connected account called ${name}. The accounts are: ${list.map(label).join(', ')}.`;
+    ids.push(found.id);
+  }
+  return ids;
+}
+
 /** Runs one tool through the API. Returns the text for Claude and a one-line summary for the log. */
 async function runTool(
   api: ApiCall,
@@ -504,9 +559,16 @@ async function runTool(
       const b = r.body as {
         flow: { id: string; name: string; draft: unknown; publishedVersionId: string | null };
         issues: unknown;
-        triggers: { id: string; enabled: boolean; config: unknown }[];
+        triggers: {
+          id: string;
+          enabled: boolean;
+          config: unknown;
+          channels: string[] | null;
+          accounts: string[] | null;
+        }[];
         versions: { number: number }[];
       };
+      const named = await accountNames(api);
       return ok(
         {
           id: b.flow.id,
@@ -514,7 +576,13 @@ async function runTool(
           published: b.versions[0] ? `version ${b.versions[0].number}` : 'never published',
           draft: b.flow.draft,
           wiringProblems: b.issues,
-          triggers: b.triggers.map((t) => ({ id: t.id, enabled: t.enabled, config: t.config })),
+          triggers: b.triggers.map((t) => ({
+            id: t.id,
+            enabled: t.enabled,
+            config: t.config,
+            platforms: t.channels ?? 'every platform',
+            accounts: t.accounts?.map((a) => named.byId.get(a) ?? a) ?? 'every account',
+          })),
         },
         `Opened “${b.flow.name}”`,
       );
@@ -694,15 +762,35 @@ async function runTool(
     case 'add_trigger': {
       const input = parse(inputs.add_trigger);
       if (!input) return badInput;
+      const accounts = await accountIds(api, input.accounts);
+      if (typeof accounts === 'string') return err(accounts);
       const r = await api('POST', '/api/triggers', {
         flowId: input.flowId,
         config: input.config,
         channels: input.channels ?? null,
+        accounts,
       });
       return r.status < 300
         ? ok(
             { triggerId: (r.body as { trigger: { id: string } }).trigger.id },
             `Added a trigger: ${describeTrigger(input.config)}`,
+          )
+        : err(failed(r));
+    }
+    case 'set_trigger_accounts': {
+      const input = parse(inputs.set_trigger_accounts);
+      if (!input) return badInput;
+      const accounts = await accountIds(api, input.accounts);
+      if (typeof accounts === 'string') return err(accounts);
+      const r = await api('PATCH', `/api/triggers/${encodeURIComponent(input.triggerId)}`, {
+        accounts,
+      });
+      return r.status < 300
+        ? ok(
+            { accounts: input.accounts.length ? input.accounts : 'every account' },
+            input.accounts.length
+              ? `Limited a trigger to ${input.accounts.join(', ')}`
+              : 'Let a trigger listen on every account',
           )
         : err(failed(r));
     }

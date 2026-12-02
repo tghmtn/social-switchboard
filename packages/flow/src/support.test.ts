@@ -187,6 +187,53 @@ describe('triggers', () => {
   });
 });
 
+describe('triggers limited to an account', () => {
+  const keyword = (id: string, accounts: string[] | null) => ({
+    id,
+    accounts,
+    config: { type: 'keyword' as const, keywords: ['GUIDE'], match: 'exact' as const },
+  });
+  // The same keyword on two brands' accounts, and a catch-all after them.
+  const triggers = [keyword('brand-a', ['111']), keyword('brand-b', ['222']), keyword('any', null)];
+  const pick = (accountRef?: string, channel = 'instagram') =>
+    matchTrigger(triggers, { channel, accountRef, text: 'guide', isNewContact: false })?.id;
+
+  it('answers only on its own account', () => {
+    expect(pick('111')).toBe('brand-a');
+    expect(pick('222')).toBe('brand-b');
+    expect(pick('333')).toBe('any');
+    // Web chat comes from no account: only an unlimited trigger takes it.
+    expect(pick(undefined, 'webchat')).toBe('any');
+    // Test chat tries everything.
+    expect(pick(undefined, 'simulator')).toBe('brand-a');
+  });
+
+  it('only overlaps when the accounts do', () => {
+    expect(triggerOverlap(keyword('a', ['111']), keyword('b', ['222']))).toBeUndefined();
+    expect(triggerOverlap(keyword('a', ['111']), keyword('b', null))).toBe('“GUIDE”');
+    expect(triggerOverlap(keyword('a', ['111', '222']), keyword('b', ['222']))).toBe('“GUIDE”');
+  });
+
+  it('limits comment triggers too', () => {
+    const anyPost = (id: string, accounts: string[] | null) => ({
+      id,
+      accounts,
+      config: {
+        type: 'comment' as const,
+        keywords: [],
+        match: 'contains' as const,
+        mediaIds: [],
+        publicReplies: [],
+      },
+    });
+    const both = [anyPost('a', ['111']), anyPost('b', ['222'])];
+    expect(
+      matchCommentTrigger(both, { channel: 'instagram', text: 'hi', accountRef: '222' })?.id,
+    ).toBe('b');
+    expect(matchCommentTrigger(both, { channel: 'instagram', text: 'hi' })).toBeUndefined();
+  });
+});
+
 describe('comment triggers', () => {
   const comment = (
     id: string,

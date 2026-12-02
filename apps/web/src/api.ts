@@ -41,6 +41,8 @@ export type Trigger = {
   flowId: string;
   config: TriggerConfig;
   channels: string[] | null;
+  /** The connected accounts it listens on (null: every account). */
+  accounts: string[] | null;
   enabled: boolean;
   position: number;
   flowName?: string;

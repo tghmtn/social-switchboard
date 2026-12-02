@@ -15,13 +15,19 @@ import { flows, flowVersions, instagramAccounts, runs, triggers } from '../db/sc
 import { answerEarlier, earlierComments } from '../instagram/earlier';
 import { MetaError } from '../instagram/graph';
 import { postAccountsOf } from '../instagram/owners';
-import { accountNamer } from './accounts';
+import { accountNamer, accountsOf } from './accounts';
 import { notFound, requireWorkspace, who } from './guard';
 
 const idParam = z.object({ id: z.uuid() });
 // Name the outer row explicitly inside select-list subqueries (see CONTACT_ID in contacts.ts).
 const FLOW_ID = sql.raw('"flows"."id"');
 const channelList = z.array(z.string().trim().min(1).max(40)).max(20).nullable();
+/** Connected accounts a trigger listens on (Instagram account or Facebook Page ids); none: all. */
+const accountList = z
+  .array(z.string().regex(/^[0-9]{1,64}$/))
+  .max(10)
+  .nullable()
+  .transform((ids) => (ids?.length ? [...new Set(ids)] : null));
 /** Trigger types only Instagram has, so they listen there whatever platform is asked for. */
 const STORIES = new Set(['story_reply', 'story_mention']);
 
@@ -88,6 +94,12 @@ export const flowRoutes =
       if (!flow) throw notFound('Automation');
       return flow;
     };
+    /** A trigger's accounts must be this workspace's. */
+    const ownAccounts = async (workspaceId: string, ids: string[] | null | undefined) => {
+      if (!ids?.length) return;
+      const mine = new Set((await accountsOf(db, workspaceId)).map((a) => a.id));
+      if (ids.some((id) => !mine.has(id))) throw notFound('Account');
+    };
 
     app.get('/flow-starters', async () => ({
       starters: STARTERS.map(({ key, name, description, trigger }) => ({
@@ -121,8 +133,15 @@ export const flowRoutes =
       // its triggers watch (on or off), for which account it's for.
       const postIds = new Map<string, string[]>();
       const watched = new Map<string, string[]>();
+      // And the accounts its triggers are limited to.
+      const limited = new Map<string, string[]>();
       const all = await db
-        .select({ flowId: triggers.flowId, config: triggers.config, enabled: triggers.enabled })
+        .select({
+          flowId: triggers.flowId,
+          config: triggers.config,
+          enabled: triggers.enabled,
+          accounts: triggers.accounts,
+        })
         .from(triggers)
         .where(eq(triggers.workspaceId, workspace.id))
         .orderBy(triggers.position, triggers.createdAt);
@@ -140,6 +159,7 @@ export const flowRoutes =
               : [];
         add(watched, t.flowId, ids);
         if (t.enabled && t.config.type === 'comment') add(postIds, t.flowId, ids);
+        add(limited, t.flowId, t.accounts ?? []);
       }
       const named = await accountNamer(db, workspace.id);
       // Only worth working out once there's more than one account to tell apart.
@@ -153,13 +173,17 @@ export const flowRoutes =
           hasUnpublishedChanges: !published || JSON.stringify(draft) !== JSON.stringify(published),
           on: !disabledAt,
           postIds: postIds.get(r.id) ?? [],
-          /** The accounts whose posts it watches; empty: not tied to one (keywords, any story). */
+          /**
+           * The accounts whose posts it watches, or its triggers are limited to; empty: not tied
+           * to one (keywords or any story, on every account).
+           */
           accounts: [
-            ...new Set(
-              (watched.get(r.id) ?? [])
+            ...new Set([
+              ...(watched.get(r.id) ?? [])
                 .map((id) => owners.get(id))
                 .filter((a): a is string => Boolean(a)),
-            ),
+              ...(limited.get(r.id) ?? []),
+            ]),
           ],
         })),
         /** For filtering by account: only when there's more than one. */
@@ -250,6 +274,7 @@ export const flowRoutes =
               flowId: created.id,
               config: t.config,
               channels: t.channels,
+              accounts: t.accounts,
               enabled: t.enabled,
               position: (last?.n ?? 0) + 1 + i,
             })),
@@ -430,9 +455,11 @@ export const flowRoutes =
           flowId: z.uuid(),
           config: triggerConfig,
           channels: channelList.default(null),
+          accounts: accountList.default(null),
           enabled: z.boolean().default(true),
         })
         .parse(req.body);
+      await ownAccounts(workspace.id, body.accounts);
       if (STORIES.has(body.config.type)) body.channels = ['instagram'];
       await ownFlow(workspace.id, body.flowId);
       const [last] = await db
@@ -454,11 +481,13 @@ export const flowRoutes =
           flowId: z.uuid(),
           config: triggerConfig,
           channels: channelList,
+          accounts: accountList,
           enabled: z.boolean(),
           position: z.number().int().min(0),
         })
         .partial()
         .parse(req.body);
+      await ownAccounts(workspace.id, body.accounts);
       if (body.flowId) await ownFlow(workspace.id, body.flowId);
       if (body.channels !== undefined || body.config) {
         const [current] = await db

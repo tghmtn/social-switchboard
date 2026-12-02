@@ -406,6 +406,11 @@ export const triggers = pgTable(
     config: jsonb('config').$type<TriggerConfig>().notNull(),
     /** Limit to these channels; null means every channel. */
     channels: text('channels').array(),
+    /**
+     * Limit to these connected accounts (an Instagram account's id, a Facebook Page's id), for a
+     * workspace with several; null means every account.
+     */
+    accounts: text('accounts').array(),
     enabled: boolean('enabled').notNull().default(true),
     /** Keyword triggers are checked in ascending position. */
     position: integer('position').notNull().default(0),

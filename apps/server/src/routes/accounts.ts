@@ -88,6 +88,11 @@ export const accountRoutes =
   async (app) => {
     app.addHook('preHandler', requireWorkspace);
 
+    /** Every connected account (Instagram accounts and Facebook Pages), by the id triggers use. */
+    app.get('/accounts', async (req) => ({
+      accounts: await accountsOf(db, who(req).workspace.id),
+    }));
+
     /** The account's profile picture: Meta's link, asked for again once the saved one runs out. */
     app.get('/accounts/:ref/picture', async (req, reply) => {
       const { workspace } = who(req);
