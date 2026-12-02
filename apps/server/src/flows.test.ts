@@ -102,10 +102,13 @@ describe.skipIf(!databaseUrl)('flows, contacts and the simulator', () => {
   it('runs the WORKSHOP lead magnet from keyword to CSV export', async () => {
     const flowId = await createFlow('Workshop', 'lead_magnet');
     const detail = await call<{
-      issues: unknown[];
+      issues: { code: string; severity: string }[];
       triggers: { config: { keywords: string[] } }[];
     }>('GET', `/api/flows/${flowId}`);
-    expect(detail.body.issues).toEqual([]);
+    // Nothing to fix: only its example.com links to swap for real ones.
+    expect(new Set(detail.body.issues.map((i) => [i.severity, i.code].join(' ')))).toEqual(
+      new Set(['warning placeholder_link']),
+    );
     expect(detail.body.triggers[0]?.config.keywords).toEqual(['WORKSHOP']);
 
     // Not published yet, so the keyword does nothing.
@@ -469,6 +472,8 @@ describe.skipIf(!databaseUrl)('flows, contacts and the simulator', () => {
 
   it('rejects broken graphs and refuses to publish wiring errors', async () => {
     const flowId = await createFlow('Broken', 'blank');
+    // A start that leads nowhere would answer nothing.
+    expect((await call('POST', `/api/flows/${flowId}/publish`)).status).toBe(422);
     const bad = await call('PUT', `/api/flows/${flowId}/draft`, {
       graph: { nodes: [{ id: 'x', type: 'nope' }], edges: [] },
     });

@@ -55,7 +55,10 @@ async function checkFlow(
         issues.push({
           severity: 'error',
           code: 'edge_unknown_node',
-          message: 'This step goes to an automation that doesn’t exist.',
+          // Nothing picked yet ("choose") isn't an id at all.
+          message: z.uuid().safeParse(t.flow).success
+            ? 'This step goes to an automation that doesn’t exist any more. Pick another.'
+            : 'Pick the automation this step goes to.',
           nodeId: t.node,
         });
       }
@@ -170,14 +173,22 @@ export const flowRoutes =
         .object({
           name: z.string().trim().min(1).max(100),
           starter: z.enum(STARTERS.map((s) => s.key) as [string, ...string[]]).default('blank'),
+          /** Which Instagram account it's for (its id), with more than one. */
+          account: z.string().max(64).optional(),
         })
         .parse(req.body);
       const starter = STARTERS.find((s) => s.key === body.starter) ?? STARTERS.at(-1);
-      // A starter's links to "your" Instagram profile point at the connected account.
+      // A starter's links to "your" Instagram profile point at the account it's for, else the
+      // first connected one.
       const [account] = await db
         .select({ username: instagramAccounts.username })
         .from(instagramAccounts)
-        .where(eq(instagramAccounts.workspaceId, workspace.id))
+        .where(
+          and(
+            eq(instagramAccounts.workspaceId, workspace.id),
+            body.account ? eq(instagramAccounts.igUserId, body.account) : undefined,
+          ),
+        )
         .orderBy(instagramAccounts.connectedAt)
         .limit(1);
       const handle = account?.username;
@@ -192,10 +203,15 @@ export const flowRoutes =
           .values({ workspaceId: workspace.id, name: body.name, draft: graph })
           .returning();
         if (!created) throw new Error('flow insert returned no row');
+        // A comment starter checks they follow first, which only Instagram can tell: on a
+        // Facebook Page, commenters would never get past the follow nudge.
         if (starter?.trigger) {
-          await tx
-            .insert(triggers)
-            .values({ workspaceId: workspace.id, flowId: created.id, config: starter.trigger });
+          await tx.insert(triggers).values({
+            workspaceId: workspace.id,
+            flowId: created.id,
+            config: starter.trigger,
+            channels: starter.trigger.type === 'comment' ? ['instagram'] : null,
+          });
         }
         return created;
       });
@@ -275,7 +291,15 @@ export const flowRoutes =
         : [];
       const hasUnpublishedChanges =
         !live || JSON.stringify(flow.draft) !== JSON.stringify(live.graph);
-      return { flow, issues, triggers: flowTriggers, versions, hasUnpublishedChanges };
+      return {
+        flow,
+        issues,
+        triggers: flowTriggers,
+        versions,
+        hasUnpublishedChanges,
+        /** The live version's steps, for throwing away edits made since. */
+        live: live?.graph ?? null,
+      };
     });
 
     /** Saves the builder's working copy. Wiring problems are returned, not rejected. */

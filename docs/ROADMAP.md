@@ -174,6 +174,12 @@ Each phase ends with something you can actually use.
 > - **Instagram sending:** text, images, button templates and quick replies, within the 24-hour window, with plain-language errors (thread owner, expired token, window).
 > - **Not yet:** human-takeover detection from Instagram app replies (echoes), story mentions, live comments, follow gate, per-account rate limiting.
 
+> **Update (2026-12-02): several accounts and earlier comments.**
+> - **Rate limits:** a send Meta turns away for its rate limit stays queued and tries again every 20 minutes, up to 12 times (the inbox shows the next try). The rest of that account's batch waits with it, and a send that got partway out is never repeated. Meta's code is logged. Before this, a busy evening (about 135 DMs an hour on one account) left 92 messages marked failed for good; they were re-sent.
+> - **Several Instagram accounts:** the post picker switches between accounts, and the assistant sees every account's posts. Both find a post from a pasted post or reel link. A comment trigger with no posts picked says it covers every account's posts, and asks before it's added.
+> - **Earlier comments:** a live comment trigger can answer people who commented before it was on, within Instagram's 7 days. It reads the post's comments, skips anyone already answered, and sends up to 150 people a go through the normal pipeline. It's on the trigger in the builder, and in the assistant with approval.
+> - **Not yet:** limiting a DM keyword, welcome or story trigger to one of several accounts.
+
 **Goal:** someone comments "GUIDE" on a real post and the guide shows up in their DMs.
 
 - **Connect IG** via Instagram Login OAuth. Tokens are encrypted at rest and refreshed automatically.

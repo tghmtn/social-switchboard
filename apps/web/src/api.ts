@@ -60,6 +60,8 @@ export type FlowDetail = {
   versions: { id: string; number: number; createdAt: string }[];
   /** The draft differs from the live version (or nothing is live). */
   hasUnpublishedChanges: boolean;
+  /** The live version's steps (null when nothing is live). */
+  live: FlowGraph | null;
 };
 export type Starter = { key: string; name: string; description: string; trigger?: TriggerConfig };
 

@@ -640,11 +640,9 @@ export const instagramRoutes =
       const { link } = z.object({ link: z.string().trim().min(1).max(2000) }).parse(req.query);
       const code = graph.postCode(link);
       if (!code)
-        return reply
-          .code(400)
-          .send({
-            error: 'That isn’t an Instagram post or reel link (instagram.com/p/… or /reel/…).',
-          });
+        return reply.code(400).send({
+          error: 'That isn’t an Instagram post or reel link (instagram.com/p/… or /reel/…).',
+        });
       const accounts = await connectedAccounts(db, config.appSecret, workspace.id);
       if (accounts.length === 0) return reply.code(409).send({ error: 'not_connected' });
       try {

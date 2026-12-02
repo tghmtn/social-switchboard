@@ -13,11 +13,19 @@ export type FlowIssue = {
     | 'handle_multiple_edges'
     | 'unreachable'
     | 'start_unconnected'
-    | 'duplicate_label';
+    | 'duplicate_label'
+    | 'placeholder_link';
   message: string;
   nodeId?: string;
   edgeId?: string;
 };
+
+/** What gives a link away as a placeholder: "" when it's only https://, undefined when it's fine. */
+function placeholderIn(url: string) {
+  const link = url.trim().toLowerCase();
+  if (link === 'https://' || link === 'http://') return '';
+  return ['example.com', 'your_handle'].find((p) => link.includes(p));
+}
 
 /**
  * Checks a structurally valid graph (already parsed by `flowGraph`) for wiring problems.
@@ -72,6 +80,27 @@ export function validateFlow(graph: FlowGraph): FlowIssue[] {
         nodeId: n.id,
       });
     }
+    // Links still the way a starter or "+ Add" left them.
+    if (n.type === 'message') {
+      const links = [
+        ...n.data.parts.flatMap((p) =>
+          p.type === 'text'
+            ? []
+            : [{ what: p.type === 'image' ? 'An image' : 'A file', url: p.url }],
+        ),
+        ...n.data.buttons.flatMap((b) =>
+          b.kind === 'url' ? [{ what: `The “${b.label}” button`, url: b.url }] : [],
+        ),
+      ];
+      const found = new Set<string>();
+      for (const { what, url } of links) {
+        const hit = placeholderIn(url);
+        if (hit === '') found.add(`${what} has no link yet.`);
+        else if (hit) found.add(`${what} still has a placeholder link (${hit}).`);
+      }
+      for (const message of found)
+        issues.push({ severity: 'warning', code: 'placeholder_link', message, nodeId: n.id });
+    }
   }
 
   const used = new Set<string>();
@@ -120,11 +149,12 @@ export function validateFlow(graph: FlowGraph): FlowIssue[] {
 
   const start = starts[0];
   if (start) {
+    // Published like this, it would answer nothing.
     if (!graph.edges.some((e) => e.source === start.id)) {
       issues.push({
-        severity: 'warning',
+        severity: 'error',
         code: 'start_unconnected',
-        message: 'The starting step isn’t connected to anything yet.',
+        message: 'Connect Start to the first step. Until then this automation does nothing.',
         nodeId: start.id,
       });
     }

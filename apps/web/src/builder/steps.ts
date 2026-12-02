@@ -289,7 +289,7 @@ export function summarize(node: FlowNode, flowName: (id: string) => string | und
     case 'split':
       return 'Random, by weight';
     case 'goto_flow':
-      return `→ ${flowName(node.data.flowId) ?? 'Choose an automation'}`;
+      return `→ ${flowName(node.data.flowId) ?? 'Pick an automation'}`;
     case 'handoff':
       return node.data.note || 'Automation pauses until someone resumes it';
     case 'ai':

@@ -13,14 +13,47 @@ import {
 import { validateFlow } from './validate';
 
 describe('validateFlow', () => {
-  it('passes every starter with no errors or warnings', () => {
+  it('passes every starter with nothing to check but its placeholder links', () => {
     for (const s of STARTERS) {
       const issues = validateFlow(flowGraph.parse(s.graph));
       expect(
-        issues.filter((i) => s.key !== 'blank' || i.code !== 'start_unconnected'),
+        issues.filter(
+          (i) =>
+            (s.key !== 'blank' || i.code !== 'start_unconnected') && i.code !== 'placeholder_link',
+        ),
         s.key,
       ).toEqual([]);
     }
+  });
+
+  it('warns about links left as placeholders', () => {
+    const g = flowGraph.parse({
+      nodes: [
+        { id: 's', type: 'start' },
+        {
+          id: 'm',
+          type: 'message',
+          data: {
+            parts: [
+              { type: 'text', text: 'hi' },
+              { type: 'image', url: 'https://' },
+              { type: 'file', url: 'https://real.test/guide.pdf', name: 'Guide.pdf' },
+            ],
+            buttons: [
+              { id: 'b1', kind: 'url', label: 'Get it', url: 'https://example.com/guide' },
+              { id: 'b2', kind: 'url', label: 'Follow', url: 'https://instagram.com/your_handle' },
+              { id: 'b3', kind: 'flow', label: 'More' },
+            ],
+          },
+        },
+      ],
+      edges: [{ id: 'e1', source: 's', sourceHandle: 'next', target: 'm' }],
+    });
+    expect(validateFlow(g).map((i) => [i.severity, i.message])).toEqual([
+      ['warning', 'An image has no link yet.'],
+      ['warning', 'The “Get it” button still has a placeholder link (example.com).'],
+      ['warning', 'The “Follow” button still has a placeholder link (your_handle).'],
+    ]);
   });
 
   it('reports wiring problems', () => {
@@ -51,7 +84,7 @@ describe('validateFlow', () => {
     );
   });
 
-  it('warns about unreachable steps', () => {
+  it('won’t publish a start that leads nowhere, and warns about unreachable steps', () => {
     const g = flowGraph.parse({
       nodes: [
         { id: 's', type: 'start' },
@@ -60,7 +93,7 @@ describe('validateFlow', () => {
       edges: [],
     });
     expect(validateFlow(g).map((i) => [i.code, i.severity])).toEqual([
-      ['start_unconnected', 'warning'],
+      ['start_unconnected', 'error'],
       ['unreachable', 'warning'],
     ]);
   });

@@ -14,7 +14,16 @@ import { newId, STEP_META } from './steps';
 // Forms for each step type. Every edit calls onChange with a whole new step; the editor saves it.
 
 type Props<T extends FlowNode['type']> = { step: NodeOf<T>; onChange: (s: NodeOf<T>) => void };
-type Ctx = { fieldKeys: string[]; flows: { id: string; name: string }[]; currentFlowId: string };
+type Ctx = {
+  fieldKeys: string[];
+  flows: { id: string; name: string; publishedNumber: number | null; on: boolean }[];
+  currentFlowId: string;
+};
+const PART_NAMES: Record<MessagePart['type'], string> = {
+  text: 'Text',
+  image: 'Image',
+  file: 'File',
+};
 
 const num = (v: string, fallback: number) =>
   Number.isFinite(Number(v)) && v.trim() !== '' ? Number(v) : fallback;
@@ -120,26 +129,38 @@ export function Inspector({
     case 'split':
       body = <SplitForm step={step} onChange={onChange} />;
       break;
-    case 'goto_flow':
+    case 'goto_flow': {
+      // Only a live automation that's switched on carries on; anything else stops here.
+      const target = ctx.flows.find((f) => f.id === step.data.flowId);
       body = (
-        <Select
-          label="Continue in"
-          value={step.data.flowId}
-          onChange={(e) => onChange({ ...step, data: { flowId: e.target.value } })}
-        >
-          <option value="choose" disabled>
-            Choose an automation…
-          </option>
-          {ctx.flows
-            .filter((f) => f.id !== ctx.currentFlowId)
-            .map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.name}
-              </option>
-            ))}
-        </Select>
+        <>
+          <Select
+            label="Continue in"
+            value={target ? step.data.flowId : 'choose'}
+            onChange={(e) => onChange({ ...step, data: { flowId: e.target.value } })}
+          >
+            <option value="choose" disabled>
+              Pick an automation…
+            </option>
+            {ctx.flows
+              .filter((f) => f.id !== ctx.currentFlowId)
+              .map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name}
+                  {f.publishedNumber === null ? ' (draft, won’t run)' : !f.on ? ' (off)' : ''}
+                </option>
+              ))}
+          </Select>
+          {target && (target.publishedNumber === null || !target.on) && (
+            <p className="text-[13px] text-muted">
+              “{target.name}” {target.publishedNumber === null ? 'isn’t published' : 'is off'}, so
+              the conversation stops here until it’s live.
+            </p>
+          )}
+        </>
       );
       break;
+    }
     case 'handoff':
       body = (
         <>
@@ -196,12 +217,10 @@ function MessageForm({ step, onChange, ctx }: Props<'message'> & { ctx: Ctx }) {
           // biome-ignore lint/suspicious/noArrayIndexKey: these items have no id and every input is controlled
           <div key={`${i}-${p.type}`} className="grid gap-2 border-2 border-line p-3">
             <div className="flex items-center justify-between">
-              <span className="text-label uppercase text-muted">
-                Part {i + 1} · {p.type}
-              </span>
+              <span className="text-label uppercase text-muted">{PART_NAMES[p.type]}</span>
               {d.parts.length > 1 && (
                 <Remove
-                  label={`Remove ${p.type}`}
+                  label={`Remove ${PART_NAMES[p.type].toLowerCase()}`}
                   onClick={() => set({ parts: d.parts.filter((_, j) => j !== i) })}
                 />
               )}
@@ -213,7 +232,7 @@ function MessageForm({ step, onChange, ctx }: Props<'message'> & { ctx: Ctx }) {
                 rows={4}
                 maxLength={2000}
                 onChange={(e) => setPart(i, { ...p, text: e.target.value })}
-                hint="Use {{first_name | there}} to personalize."
+                hint="To greet them by name, type {{first_name | there}}: it shows their first name, or “there” if it isn’t known."
               />
             )}
             {p.type === 'image' && (
@@ -339,7 +358,7 @@ function MessageForm({ step, onChange, ctx }: Props<'message'> & { ctx: Ctx }) {
                 label="Link"
                 value={b.url}
                 onChange={(e) => setButton(i, { ...b, url: e.target.value })}
-                hint="{{email}} etc. are filled in and encoded."
+                hint="The whole link, starting with https://. Their details, like {{email}}, are filled in for each person."
               />
             )}
           </div>
@@ -763,7 +782,8 @@ function RuleEditor({
             <option value="instagram">Instagram</option>
             <option value="facebook">Facebook</option>
             <option value="webchat">Web chat</option>
-            <option value="simulator">Simulator</option>
+            {/* Not offered: only kept for a rule that already checks for it. */}
+            {rule.value === 'simulator' && <option value="simulator">Test chat</option>}
           </Select>
         </div>
       )}
@@ -1018,7 +1038,7 @@ function ActionForm({ step, onChange, ctx }: Props<'action'> & { ctx: Ctx }) {
               label="Value"
               value={a.value}
               onChange={(e) => setAt(i, { ...a, value: e.target.value })}
-              hint="Can use {{variables}}"
+              hint="Can include their details, like {{first_name}}."
             />
           )}
           {a.type === 'set_consent' && (

@@ -12,7 +12,7 @@ import { PostThumb } from '../builder/Triggers';
 import { AccountChip } from '../components/AccountChip';
 import { AccountFilter, accountIds } from '../components/AccountFilter';
 import { SquareIcon, type SquareIconName } from '../components/SquareIcons';
-import { Dialog, EmptyState, Field, FormError, PageHeader, Toggle, timeAgo } from '../ui';
+import { Dialog, EmptyState, Field, FormError, PageHeader, Select, Toggle, timeAgo } from '../ui';
 import { Page } from './Shell';
 
 const STARTER_ICON: Record<string, SquareIconName> = {
@@ -185,15 +185,19 @@ export function Automations() {
                       {f.name}
                     </Link>
                   </h2>
-                  {!live ? (
-                    <span className="chip">Draft</span>
-                  ) : !f.on ? (
-                    <span className="chip">Off</span>
-                  ) : f.hasUnpublishedChanges ? (
-                    <span className="chip chip-orange">Unpublished changes</span>
-                  ) : (
-                    <span className="chip chip-success">Live · v{f.publishedNumber}</span>
-                  )}
+                  {/* What's live keeps running while its edits wait to be published. */}
+                  <span className="flex shrink-0 flex-col items-end gap-1">
+                    {!live ? (
+                      <span className="chip">Draft</span>
+                    ) : !f.on ? (
+                      <span className="chip">Off</span>
+                    ) : (
+                      <span className="chip chip-success">Live · v{f.publishedNumber}</span>
+                    )}
+                    {live && f.hasUnpublishedChanges && (
+                      <span className="chip chip-orange">Edits not published</span>
+                    )}
+                  </span>
                 </div>
                 {accounts.length > 0 && (
                   <p className="flex flex-wrap gap-1.5">
@@ -209,22 +213,22 @@ export function Automations() {
                 )}
                 {/* Phones: the numbers on one line. */}
                 <p className="text-[13px] text-muted sm:hidden">
-                  {f.triggers} {f.triggers === 1 ? 'trigger' : 'triggers'} · {f.totalRuns}{' '}
-                  {f.totalRuns === 1 ? 'run' : 'runs'}
-                  {f.activeRuns ? ` · ${f.activeRuns} in progress` : ''} · edited{' '}
+                  {f.triggers} {f.triggers === 1 ? 'way' : 'ways'} in · used {f.totalRuns}{' '}
+                  {f.totalRuns === 1 ? 'time' : 'times'}
+                  {f.activeRuns ? ` · ${f.activeRuns} going now` : ''} · edited{' '}
                   {timeAgo(f.updatedAt)}
                 </p>
                 <dl className="hidden grid-cols-3 gap-3 text-[13px] sm:grid">
                   <div>
-                    <dt className="text-label uppercase text-muted">Triggers</dt>
+                    <dt className="text-label uppercase text-muted">Ways in</dt>
                     <dd className="text-lg font-bold tabular-nums">{f.triggers}</dd>
                   </div>
                   <div>
-                    <dt className="text-label uppercase text-muted">Runs</dt>
+                    <dt className="text-label uppercase text-muted">Times used</dt>
                     <dd className="text-lg font-bold tabular-nums">{f.totalRuns}</dd>
                   </div>
                   <div>
-                    <dt className="text-label uppercase text-muted">In progress</dt>
+                    <dt className="text-label uppercase text-muted">Going now</dt>
                     <dd className="text-lg font-bold tabular-nums">{f.activeRuns}</dd>
                   </div>
                 </dl>
@@ -270,12 +274,25 @@ export function Automations() {
         })}
       </div>
 
-      <NewFlowDialog open={creating} onClose={() => setCreating(false)} />
+      <NewFlowDialog
+        open={creating}
+        onClose={() => setCreating(false)}
+        instagram={accounts.filter((a) => a.channel === 'instagram')}
+      />
     </Page>
   );
 }
 
-function NewFlowDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+function NewFlowDialog({
+  open,
+  onClose,
+  instagram,
+}: {
+  open: boolean;
+  onClose: () => void;
+  /** With more than one Instagram account: which one it's for (its "Follow me" links). */
+  instagram: AccountRef[];
+}) {
   const { data } = useApi<{ starters: Starter[] }>('/flow-starters');
   const [starter, setStarter] = useState('lead_magnet');
   const [error, setError] = useState<string>();
@@ -285,13 +302,16 @@ function NewFlowDialog({ open, onClose }: { open: boolean; onClose: () => void }
 
   async function create(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const name = String(new FormData(e.currentTarget).get('name') ?? '').trim();
+    const form = new FormData(e.currentTarget);
+    const name = String(form.get('name') ?? '').trim();
+    const account = String(form.get('account') ?? '') || undefined;
     setBusy(true);
     setError(undefined);
     try {
       const res = await api<{ flow: { id: string } }>('/flows', {
         name: name || chosen?.name || 'New automation',
         starter,
+        account,
       });
       navigate(`/automations/${res.flow.id}`);
     } catch {
@@ -332,6 +352,19 @@ function NewFlowDialog({ open, onClose }: { open: boolean; onClose: () => void }
           placeholder={chosen?.name ?? 'New automation'}
           maxLength={100}
         />
+        {instagram.length > 1 && (
+          <Select
+            label="For which account"
+            name="account"
+            hint="Its “Follow me” links go to this account’s profile."
+          >
+            {instagram.map((a) => (
+              <option key={a.id} value={a.id}>
+                @{a.name}
+              </option>
+            ))}
+          </Select>
+        )}
         <FormError message={error} />
         <button type="submit" className="btn btn-primary w-fit" disabled={busy}>
           {busy ? 'Creating…' : 'Create and open'}

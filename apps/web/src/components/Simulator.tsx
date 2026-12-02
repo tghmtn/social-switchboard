@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { type FormEvent, Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, api, type SimMessage, type SimRun, type SimState, useApi } from '../api';
 import { FormError } from '../ui';
 
@@ -36,6 +36,19 @@ function waitText(r: SimRun) {
   return 'Waiting for an answer';
 }
 
+/** Whether anything answered what was just sent: a reply, or an automation starting or moving on. */
+function answered(before: SimState | undefined, after: SimState) {
+  const replies = (s?: SimState) => s?.messages.filter((m) => m.direction === 'out').length ?? 0;
+  const runs = (s?: SimState) =>
+    JSON.stringify(s?.runs.map((r) => [r.id, r.status, r.waitKind, r.wakeAt]) ?? []);
+  return (
+    replies(after) > replies(before) ||
+    runs(after) !== runs(before) ||
+    // Handed off to a person: that says so itself.
+    Boolean(after.contact?.automationPausedAt)
+  );
+}
+
 export function Simulator({ flowId, showState = true }: { flowId?: string; showState?: boolean }) {
   const { data, setData, reload } = useApi<SimState>('/simulator');
   const [text, setText] = useState('');
@@ -43,6 +56,8 @@ export function Simulator({ flowId, showState = true }: { flowId?: string; showS
   const [mode, setMode] = useState<'dm' | 'comment' | 'story'>('dm');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  // The last thing sent that no live automation answered, so it doesn't just go quiet.
+  const [unanswered, setUnanswered] = useState<string>();
   const bottom = useRef<HTMLDivElement>(null);
 
   const act = useCallback(
@@ -50,7 +65,9 @@ export function Simulator({ flowId, showState = true }: { flowId?: string; showS
       setBusy(true);
       setError(undefined);
       try {
-        setData(await api<SimState>(path, body));
+        const next = await api<SimState>(path, body);
+        setData(next);
+        return next;
       } catch (err) {
         setError(
           err instanceof ApiError && err.status === 409
@@ -86,12 +103,24 @@ export function Simulator({ flowId, showState = true }: { flowId?: string; showS
     return () => clearInterval(t);
   }, [delayPending, reload]);
 
+  /** Does what a follower would, and notes when nothing live answers it. */
+  async function say(path: string, body: object = {}) {
+    const before = data;
+    const after = await act(path, body);
+    if (!after) return;
+    setUnanswered(
+      answered(before, after)
+        ? undefined
+        : after.messages.findLast((m) => m.direction === 'in')?.id,
+    );
+  }
+
   function send(e: FormEvent) {
     e.preventDefault();
     const t = text.trim();
     if (!t) return;
     setText('');
-    void act(
+    void say(
       mode === 'comment'
         ? '/simulator/comment'
         : mode === 'story'
@@ -138,7 +167,7 @@ export function Simulator({ flowId, showState = true }: { flowId?: string; showS
             type="button"
             className="btn btn-sm"
             disabled={busy}
-            onClick={() => act('/simulator/story-mention')}
+            onClick={() => say('/simulator/story-mention')}
             title="Mention your account in a story, to test story mention triggers"
           >
             Mention you in a story
@@ -163,17 +192,24 @@ export function Simulator({ flowId, showState = true }: { flowId?: string; showS
               {flowId
                 ? 'Run this draft, or send a keyword like a follower would.'
                 : 'Send a keyword like a follower would.'}{' '}
-              Published automations answer here exactly as they will on Instagram.
+              Only live automations answer what you send.
             </p>
           )}
           {messages.map((m, i) => (
-            <Bubble
-              key={m.id}
-              m={m}
-              interactive={i === lastOutIndex && choiceOpen}
-              busy={busy}
-              onTap={(payload, label) => act('/simulator/tap', { payload, label })}
-            />
+            <Fragment key={m.id}>
+              <Bubble
+                m={m}
+                interactive={i === lastOutIndex && choiceOpen}
+                busy={busy}
+                onTap={(payload, label) => say('/simulator/tap', { payload, label })}
+              />
+              {m.id === unanswered && (
+                <p className="text-center text-[13px] text-muted">
+                  No live automation answers this.
+                  {flowId ? ' To try this one before it’s live, use Run this draft.' : ''}
+                </p>
+              )}
+            </Fragment>
           ))}
           {data?.contact?.automationPausedAt && (
             <div className="border-2 border-accent bg-surface px-3 py-2 text-sm">

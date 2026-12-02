@@ -40,7 +40,43 @@ type SaveState =
   | { kind: 'saved' }
   | { kind: 'pending' }
   | { kind: 'saving' }
-  | { kind: 'error'; message: string; nodeId?: string };
+  // offline: the server didn't take it for some other reason than the steps, so it's tried again.
+  | { kind: 'error'; message: string; nodeId?: string; offline?: boolean };
+
+/** What the builder calls a field, for save problems. */
+const FIELD_NAMES: Record<string, string> = {
+  text: 'The text',
+  url: 'The link',
+  name: 'The file name',
+  label: 'A label',
+  question: 'The question',
+  retryMessage: 'The message for answers that don’t fit',
+  goal: 'The goal',
+  message: 'The message',
+  tag: 'The tag',
+  amount: 'The amount',
+  timeoutHours: 'The wait',
+  maxTurns: 'Most replies',
+  maxRetries: 'Retries',
+  weight: 'A weight',
+};
+
+/** A save problem in plain words, not "Too small: expected string to have >=1 characters". */
+function plainIssue({ path, message }: { path: (string | number)[]; message: string }) {
+  const field = path.findLast((p): p is string => typeof p === 'string');
+  const what = (field && FIELD_NAMES[field]) || 'Something here';
+  const most = /<=(\d+)/.exec(message)?.[1];
+  if (message.startsWith('Too small: expected string')) return `${what} can’t be empty.`;
+  if (message.startsWith('Too big: expected string'))
+    return `${what} is too long: ${most} characters at most.`;
+  if (message.startsWith('Too small: expected number')) return `${what} is too low.`;
+  if (message.startsWith('Too big: expected number'))
+    return `${what} is too high${most ? `: ${most} at most` : ''}.`;
+  if (message.startsWith('Too big: expected array'))
+    return `There are too many${most ? `: ${most} at most` : ''}.`;
+  if (/^(Too small|Too big|Invalid)/.test(message)) return `${what} isn’t filled in right.`;
+  return message;
+}
 
 const toRfNode = (step: FlowNode): StepNodeType => ({
   id: step.id,
@@ -84,7 +120,12 @@ export function FlowEditor() {
   if (!detail.data) return null;
   return (
     <ReactFlowProvider>
-      <Editor key={`${id}:${version}`} detail={detail.data} reloadDetail={detail.reload} />
+      <Editor
+        key={`${id}:${version}`}
+        detail={detail.data}
+        reloadDetail={detail.reload}
+        restart={() => void reload().then(() => setVersion((v) => v + 1))}
+      />
     </ReactFlowProvider>
   );
 }
@@ -92,9 +133,12 @@ export function FlowEditor() {
 function Editor({
   detail,
   reloadDetail,
+  restart,
 }: {
   detail: FlowDetail;
   reloadDetail: () => Promise<void>;
+  /** Loads the draft again into a fresh canvas. */
+  restart: () => void;
 }) {
   const flowId = detail.flow.id;
   const flows = useApi<{ flows: FlowSummary[] }>('/flows');
@@ -140,7 +184,8 @@ function Editor({
 
   const doSave = useCallback(
     async (json: string) => {
-      setSave({ kind: 'saving' });
+      // Trying again while the server's away: keep saying so until it answers.
+      setSave((s) => (s.kind === 'error' && s.offline ? s : { kind: 'saving' }));
       try {
         const res = await api<{ issues: FlowIssue[] }>(
           `/flows/${flowId}/draft`,
@@ -160,13 +205,14 @@ function Editor({
             : (JSON.parse(json) as FlowGraph).nodes[index];
           setSave({
             kind: 'error',
-            message: `${step ? `${STEP_META[step.type].label}: ` : ''}${issue?.message ?? 'Something isn’t valid.'}`,
+            message: `${step ? `${STEP_META[step.type].label}: ` : ''}${issue ? plainIssue(issue) : 'Something isn’t valid.'}`,
             nodeId: step?.id,
           });
         } else
           setSave({
             kind: 'error',
             message: 'Couldn’t reach the server. Changes will save when it’s back.',
+            offline: true,
           });
       }
     },
@@ -180,6 +226,13 @@ function Editor({
     const t = setTimeout(() => void doSave(graphJson), 700);
     return () => clearTimeout(t);
   }, [graphJson, doSave]);
+
+  // The server was away: try again every 10 seconds, not only on the next edit.
+  useEffect(() => {
+    if (save.kind !== 'error' || !save.offline) return;
+    const t = setTimeout(() => void doSave(graphJson), 10_000);
+    return () => clearTimeout(t);
+  }, [save, graphJson, doSave]);
 
   const onNodesChange = useCallback((changes: NodeChange<StepNodeType>[]) => {
     setNodes((ns) => applyNodeChanges(changes, ns));
@@ -269,10 +322,18 @@ function Editor({
     setPublishing(true);
     setNotice(undefined);
     try {
-      if (graphJson !== savedJson.current) await doSave(graphJson);
+      if (graphJson !== savedJson.current) {
+        await doSave(graphJson);
+        // Not saved, so publishing would put the old steps live. The bar says why.
+        if (graphJson !== savedJson.current) return;
+      }
       const res = await api<{ version: { number: number } }>(`/flows/${flowId}/publish`, {});
       setUnpublished(false);
-      setNotice(`Version ${res.version.number} is live.`);
+      setNotice(
+        detail.triggers.some((t) => t.enabled)
+          ? `Version ${res.version.number} is live.`
+          : `Version ${res.version.number} is live, but nothing starts it yet: add what starts it on the Start step.`,
+      );
       await reloadDetail();
     } catch (err) {
       if (err instanceof ApiError && err.code === 'flow_has_errors')
@@ -280,6 +341,24 @@ function Editor({
       else setNotice('Publishing failed. Try again.');
     } finally {
       setPublishing(false);
+    }
+  }
+
+  /** Puts the live version's steps back in place of the edits since. */
+  async function discard() {
+    if (
+      !detail.live ||
+      !confirm(
+        `Throw away your edits and go back to what’s live (version ${latest?.number})? This can’t be undone.`,
+      )
+    )
+      return;
+    setNotice(undefined);
+    try {
+      await api(`/flows/${flowId}/draft`, { graph: detail.live }, 'PUT');
+      restart();
+    } catch {
+      setNotice('Couldn’t discard the edits. Try again.');
     }
   }
 
@@ -345,6 +424,33 @@ function Editor({
     setNodes((ns) => ns.map((n) => ({ ...n, selected: n.id === nodeId })));
     setTab('step');
   };
+  /** Shows the list of problems: nothing selected on a computer, the list of steps on a phone. */
+  const showProblems = () => {
+    setNodes((ns) => ns.map((n) => ({ ...n, selected: false })));
+    setTab('step');
+    setSheet(null);
+    setMode('steps');
+  };
+  // Errors first.
+  const problems = [...errors, ...warnings];
+  const problemList = (open: (nodeId: string) => void) => (
+    <ul className="grid gap-2">
+      {problems.map((i) => (
+        <li key={`${i.code}-${i.nodeId ?? i.edgeId}-${i.message}`}>
+          <button
+            type="button"
+            className="flex w-full items-start gap-2 border-2 border-line bg-surface p-2.5 text-left text-[14px] hover:bg-surface-2"
+            onClick={() => i.nodeId && open(i.nodeId)}
+          >
+            <span className={`chip ${i.severity === 'error' ? 'chip-danger' : 'chip-orange'}`}>
+              {i.severity === 'error' ? 'Fix' : 'Check'}
+            </span>
+            {i.message}
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
 
   return (
     <div className="flex h-dvh flex-col">
@@ -371,17 +477,17 @@ function Editor({
           onBlur={rename}
           onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
         />
-        <span className="order-last flex basis-full items-center gap-2 pl-12 sm:order-none sm:basis-auto sm:pl-0">
-          {published ? (
-            !on ? (
-              <span className="chip">Off</span>
-            ) : unpublished ? (
-              <span className="chip chip-orange">Unpublished changes</span>
-            ) : (
-              <span className="chip chip-success">Live · v{latest?.number}</span>
-            )
-          ) : (
+        <span className="order-last flex basis-full flex-wrap items-center gap-x-2 gap-y-1 pl-12 sm:order-none sm:basis-auto sm:pl-0">
+          {/* What's live keeps running while its edits wait to be published. */}
+          {!published ? (
             <span className="chip">Draft</span>
+          ) : on ? (
+            <span className="chip chip-success">Live · v{latest?.number}</span>
+          ) : (
+            <span className="chip">Off</span>
+          )}
+          {published && unpublished && (
+            <span className="chip chip-orange">Edits not published</span>
           )}
           {published && (
             <Toggle
@@ -393,17 +499,47 @@ function Editor({
           <span className="text-[13px] text-muted" aria-live="polite">
             {save.kind === 'saved' ? 'Saved' : save.kind === 'error' ? '' : 'Saving…'}
           </span>
+          {published && unpublished && detail.live && (
+            <button
+              type="button"
+              className="linkbtn text-[13px]"
+              // Not while a save of the edits could still land after it.
+              disabled={
+                save.kind === 'pending' ||
+                save.kind === 'saving' ||
+                (save.kind === 'error' && save.offline) ||
+                publishing
+              }
+              onClick={discard}
+            >
+              Discard edits
+            </button>
+          )}
         </span>
-        <button
-          type="button"
-          className="btn btn-primary btn-sm shrink-0 sm:ml-auto"
-          disabled={
-            publishing || save.kind === 'error' || errors.length > 0 || (published && !unpublished)
-          }
-          onClick={publish}
-        >
-          {publishing ? 'Publishing…' : published && unpublished ? 'Publish changes' : 'Publish'}
-        </button>
+        <span className="flex shrink-0 items-center gap-2 sm:ml-auto">
+          {errors.length > 0 && (
+            <button
+              type="button"
+              className="linkbtn text-[13px] text-danger"
+              onClick={showProblems}
+            >
+              {errors.length} to fix
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={
+              publishing ||
+              save.kind === 'error' ||
+              errors.length > 0 ||
+              (published && !unpublished)
+            }
+            onClick={publish}
+          >
+            {publishing ? 'Publishing…' : published && unpublished ? 'Publish changes' : 'Publish'}
+          </button>
+        </span>
       </header>
       {(save.kind === 'error' || notice) && (
         <div className="border-b-2 border-edge bg-surface px-4 py-2">
@@ -448,12 +584,7 @@ function Editor({
               triggers={triggerChips}
               onOpen={openStep}
             />
-            {errors.length + warnings.length > 0 && (
-              <p className="mt-3 text-[13px] text-muted">
-                {errors.length ? `${errors.length} to fix before publishing. ` : ''}
-                {warnings.length ? `${warnings.length} to check.` : ''} Steps marked Fix say why.
-              </p>
-            )}
+            {problems.length > 0 && <div className="mt-3">{problemList(openStep)}</div>}
           </div>
         )}
         {mode === 'test' && (
@@ -552,12 +683,20 @@ function Editor({
                 <Simulator flowId={flowId} showState={false} />
               </div>
             ) : selected?.data.step.type === 'start' ? (
-              <TriggersEditor
-                flowId={flowId}
-                triggers={detail.triggers}
-                published={published}
-                onChange={() => void reloadDetail()}
-              />
+              <div className="grid gap-4">
+                <TriggersEditor
+                  flowId={flowId}
+                  triggers={detail.triggers}
+                  published={published}
+                  onChange={() => void reloadDetail()}
+                />
+                <ExitsEditor
+                  step={selected.data.step}
+                  nodes={nodes}
+                  edges={edges}
+                  onConnect={(h, t) => connectExit(selected.id, h, t)}
+                />
+              </div>
             ) : selected ? (
               <div className="grid gap-4">
                 <Inspector
@@ -581,27 +720,10 @@ function Editor({
                   automation. Drag from an output on the right of a step to the next step to connect
                   them.
                 </p>
-                {errors.length + warnings.length === 0 ? (
+                {problems.length === 0 ? (
                   <p className="chip chip-success w-fit">No problems found</p>
                 ) : (
-                  <ul className="grid gap-2">
-                    {[...errors, ...warnings].map((i) => (
-                      <li key={`${i.code}-${i.nodeId ?? i.edgeId}`}>
-                        <button
-                          type="button"
-                          className="flex w-full items-start gap-2 border-2 border-line p-2.5 text-left text-[14px] hover:bg-surface-2"
-                          onClick={() => i.nodeId && selectNode(i.nodeId)}
-                        >
-                          <span
-                            className={`chip ${i.severity === 'error' ? 'chip-danger' : 'chip-orange'}`}
-                          >
-                            {i.severity === 'error' ? 'Fix' : 'Check'}
-                          </span>
-                          {i.message}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
+                  problemList(selectNode)
                 )}
               </div>
             )}
