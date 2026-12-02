@@ -171,6 +171,8 @@ export function triggerOverlap(a: Matchable, b: Matchable): string | undefined {
     return shared === undefined ? undefined : `“${shared}”`;
   }
   if (x.type === 'comment' && y.type === 'comment') {
+    // One on particular posts takes their comments ahead of an "any post" one: by design, no clash.
+    if (Boolean(x.mediaIds.length) !== Boolean(y.mediaIds.length)) return undefined;
     if (x.mediaIds.length && y.mediaIds.length && !x.mediaIds.some((m) => y.mediaIds.includes(m)))
       return undefined;
     if (!x.keywords.length || !y.keywords.length) return 'any comment';
@@ -179,6 +181,7 @@ export function triggerOverlap(a: Matchable, b: Matchable): string | undefined {
     return shared === undefined ? undefined : `comments with “${shared}”`;
   }
   if (x.type === 'story_reply' && y.type === 'story_reply') {
+    if (Boolean(x.storyIds.length) !== Boolean(y.storyIds.length)) return undefined;
     if (x.storyIds.length && y.storyIds.length && !x.storyIds.some((m) => y.storyIds.includes(m)))
       return undefined;
     if (!x.keywords.length || !y.keywords.length) return 'any story reply';

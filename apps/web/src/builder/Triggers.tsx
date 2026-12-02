@@ -12,27 +12,15 @@ import {
 } from '../api';
 import { Dialog, Field, FormError, Select, TextArea, Toggle } from '../ui';
 
-const MATCH_TEXT = { exact: '', contains: ' (anywhere)', starts_with: ' (starts with)' } as const;
-
-export const TRIGGER_TYPES: Record<TriggerConfig['type'], string> = {
-  comment: 'Comment on a post',
-  keyword: 'DM keyword',
-  story_reply: 'Story reply',
-  story_mention: 'Story mention',
-  welcome: 'First message',
-  default_reply: 'Default reply',
-  ref: 'Entry link',
-};
-
 /** "When someone…": the add-trigger choices, finishing the sentence. */
 const WHEN: Record<TriggerConfig['type'], string> = {
-  comment: 'comments on a post',
-  keyword: 'sends a DM with a keyword',
+  comment: 'comments a word on a post',
+  keyword: 'DMs you a word',
   story_reply: 'replies to your story',
   story_mention: 'mentions you in their story',
-  welcome: 'messages you for the first time',
+  welcome: 'DMs you for the very first time',
   default_reply: 'sends a DM nothing else answers',
-  ref: 'opens an entry link',
+  ref: 'opens a link from your bio or a story',
 };
 
 /** Where a trigger listens, saved as its channels ("all" saves none: every platform). */
@@ -66,11 +54,6 @@ const platformOf = (channels: string[] | null): Platform =>
   channels?.length === 1 && channels[0] && channels[0] in PLATFORMS && channels[0] !== 'all'
     ? (channels[0] as Platform)
     : 'all';
-const platformText = (channels: string[] | null) =>
-  channels?.length
-    ? channels.map((c) => (c in PLATFORMS ? PLATFORMS[c as Platform] : c)).join(' and ')
-    : PLATFORMS.all;
-
 /** An account as a trigger names it: @handle for Instagram, the Page's name for Facebook. */
 const accountLabel = (a: AccountRef, both: boolean) =>
   a.channel === 'instagram'
@@ -80,40 +63,29 @@ const accountLabel = (a: AccountRef, both: boolean) =>
 const accountsOn = (all: AccountRef[], p: Platform) =>
   all.filter((a) => (p === 'all' ? a.channel !== 'webchat' : a.channel === p));
 
-const MATCH_LABEL = {
-  exact: 'the whole message',
-  contains: 'anywhere, as a whole word',
-  starts_with: 'at the start',
-} as const;
-
+/** A trigger in a few plain words, for the Start step and the automations list. */
 export function triggerText(c: TriggerConfig): string {
+  const words = (keywords: string[], none: string) =>
+    keywords.length ? keywords.map((k) => `“${k}”`).join(' or ') : none;
   switch (c.type) {
     case 'keyword':
-      return `DM: ${c.keywords.join(', ')}${MATCH_TEXT[c.match]}`;
+      return `DM ${words(c.keywords, 'anything')}`;
     case 'welcome':
-      return 'New contact’s first message';
+      return 'A first DM';
     case 'default_reply':
-      return 'Anything else (default reply)';
+      return 'Any other DM';
     case 'ref':
       return `Link ref=${c.ref}`;
-    case 'comment': {
-      const words = c.keywords.length
-        ? `“${c.keywords.join('”, “')}”${MATCH_TEXT[c.match]}`
-        : 'any comment';
-      const where = c.mediaIds.length
-        ? `on ${c.mediaIds.length} post${c.mediaIds.length === 1 ? '' : 's'}`
-        : 'on any post';
-      return `Comment: ${words} ${where}`;
-    }
-    case 'story_reply': {
-      const words = c.keywords.length
-        ? `“${c.keywords.join('”, “')}”${MATCH_TEXT[c.match]}`
-        : 'any reply';
-      const where = c.storyIds.length
-        ? `to ${c.storyIds.length} stor${c.storyIds.length === 1 ? 'y' : 'ies'}`
-        : 'to any story';
-      return `Story reply: ${words} ${where}`;
-    }
+    case 'comment':
+      return `Comment ${words(c.keywords, 'anything')} on ${
+        c.mediaIds.length === 1
+          ? '1 post'
+          : c.mediaIds.length
+            ? `${c.mediaIds.length} posts`
+            : 'any post'
+      }`;
+    case 'story_reply':
+      return `Story reply ${words(c.keywords, '')}`.trim();
     case 'story_mention':
       return 'Mentioned in their story';
   }
@@ -125,8 +97,18 @@ const splitList = (raw: FormDataEntryValue | null, sep: RegExp) =>
     .map((k) => k.trim())
     .filter(Boolean);
 
-/** A trigger's keywords, with a Change link to edit them in place. */
-function KeywordsRow({
+/** How the word may appear, in the person's words. */
+const MATCH_WORDS = {
+  contains: 'anywhere in it',
+  exact: 'as the whole message',
+  starts_with: 'at the start',
+} as const;
+
+/**
+ * A trigger's words, bold in its sentence, with a change link that edits them (and where in the
+ * comment or message they count) in place.
+ */
+function WordsEditor({
   id,
   config,
   onChange,
@@ -137,78 +119,89 @@ function KeywordsRow({
 }) {
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState<string>();
+  const what = config.type === 'comment' ? 'comment' : config.type === 'keyword' ? 'DM' : 'reply';
 
   async function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const keywords = splitList(new FormData(e.currentTarget).get('keywords'), /,/);
+    const form = new FormData(e.currentTarget);
+    const keywords = splitList(form.get('keywords'), /,/);
+    const match = form.get('match') as keyof typeof MATCH_WORDS;
     if (config.type === 'keyword' && keywords.length === 0)
-      return setError('Add at least one keyword.');
+      return setError('Type the word people send.');
     try {
-      await api(`/triggers/${id}`, { config: { ...config, keywords } }, 'PATCH');
+      await api(`/triggers/${id}`, { config: { ...config, keywords, match } }, 'PATCH');
       setEditing(false);
       setError(undefined);
       onChange();
     } catch {
-      setError('Couldn’t save the keywords.');
+      setError('Couldn’t save the words.');
     }
   }
 
+  if (editing)
+    return (
+      <form onSubmit={save} className="mt-1 grid gap-2 text-[14px] font-normal">
+        <input
+          name="keywords"
+          className="input"
+          aria-label="Words, separated by commas"
+          defaultValue={config.keywords.join(', ')}
+          placeholder={config.type === 'keyword' ? 'GUIDE' : `Empty: any ${what}`}
+          // biome-ignore lint/a11y/noAutofocus: opened by the change link just pressed
+          autoFocus
+        />
+        <label className="flex flex-wrap items-center gap-2">
+          <span className="text-muted">The word counts</span>
+          <select name="match" className="input w-auto py-1" defaultValue={config.match}>
+            {(Object.keys(MATCH_WORDS) as (keyof typeof MATCH_WORDS)[]).map((m) => (
+              <option key={m} value={m}>
+                {m === 'exact' ? `as the whole ${what}` : MATCH_WORDS[m]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="text-[13px] text-muted">
+          Several words? Separate them with commas. Capitals and punctuation don’t matter.
+        </p>
+        <FormError message={error} />
+        <div className="flex gap-2">
+          <button type="submit" className="btn btn-sm btn-primary">
+            Save
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              setEditing(false);
+              setError(undefined);
+            }}
+          >
+            Cancel
+          </button>
+        </div>
+      </form>
+    );
+
   return (
     <>
-      <dt className="text-muted">Keywords</dt>
-      <dd className="break-words">
-        {editing ? (
-          <form onSubmit={save} className="grid gap-2">
-            <input
-              name="keywords"
-              className="input"
-              aria-label="Keywords, separated by commas"
-              defaultValue={config.keywords.join(', ')}
-              placeholder={
-                config.type === 'comment'
-                  ? 'Empty: any comment'
-                  : config.type === 'story_reply'
-                    ? 'Empty: any reply'
-                    : 'WORKSHOP'
-              }
-              // biome-ignore lint/a11y/noAutofocus: opened by the Change button just pressed
-              autoFocus
-            />
-            <FormError message={error} />
-            <div className="flex gap-2">
-              <button type="submit" className="btn btn-sm btn-primary">
-                Save
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  setEditing(false);
-                  setError(undefined);
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
-        ) : (
-          <>
-            {config.keywords.length ? (
-              <>
-                <b>{config.keywords.join(', ')}</b>{' '}
-                <span className="text-muted">({MATCH_LABEL[config.match]})</span>
-              </>
-            ) : config.type === 'story_reply' ? (
-              'Any reply'
-            ) : (
-              'Any comment'
-            )}{' '}
-            <button type="button" className="linkbtn text-[13px]" onClick={() => setEditing(true)}>
-              Change
-            </button>
-          </>
-        )}
-      </dd>
+      {config.keywords.length ? (
+        <b>{config.keywords.map((k) => `“${k}”`).join(' or ')}</b>
+      ) : (
+        <b>anything</b>
+      )}
+      {config.keywords.length > 0 && config.match !== 'contains' && (
+        <span className="font-normal text-muted">
+          {' '}
+          ({config.match === 'exact' ? `as the whole ${what}` : MATCH_WORDS[config.match]})
+        </span>
+      )}{' '}
+      <button
+        type="button"
+        className="linkbtn text-[13px] font-normal"
+        onClick={() => setEditing(true)}
+      >
+        change
+      </button>
     </>
   );
 }
@@ -242,61 +235,65 @@ function RepliesRow({
     }
   }
 
+  if (editing)
+    return (
+      <form onSubmit={save} className="grid gap-2">
+        <label htmlFor={`replies-${id}`} className="font-bold">
+          Replies under their comment
+        </label>
+        <textarea
+          id={`replies-${id}`}
+          name="publicReplies"
+          className="input"
+          rows={Math.max(3, config.publicReplies.length + 1)}
+          defaultValue={config.publicReplies.join('\n')}
+          placeholder={'Check your DMs! 📩\nSent you a message 💌'}
+          // biome-ignore lint/a11y/noAutofocus: opened by the change link just pressed
+          autoFocus
+        />
+        <p className="text-[13px] text-muted">
+          One per line. Each comment gets one of them, picked at random, so they don’t all look the
+          same. Leave it empty for no reply.
+        </p>
+        <FormError message={error} />
+        <div className="flex gap-2">
+          <button type="submit" className="btn btn-sm btn-primary">
+            Save
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              setEditing(false);
+              setError(undefined);
+            }}
+          >
+            Cancel
+          </button>
+        </div>
+      </form>
+    );
+
   return (
-    <>
-      <dt className="self-start text-muted">Reply</dt>
-      <dd className="break-words">
-        {editing ? (
-          <form onSubmit={save} className="grid gap-2">
-            <textarea
-              name="publicReplies"
-              className="input"
-              rows={Math.max(3, config.publicReplies.length + 1)}
-              aria-label="Public replies under the comment, one per line"
-              defaultValue={config.publicReplies.join('\n')}
-              placeholder={'Check your DMs! 📩\nSent you a message 💌'}
-              // biome-ignore lint/a11y/noAutofocus: opened by the Change button just pressed
-              autoFocus
-            />
-            <p className="text-[13px] text-muted">
-              One per line; each comment gets one, picked at random. Leave it empty for no public
-              reply.
-            </p>
-            <FormError message={error} />
-            <div className="flex gap-2">
-              <button type="submit" className="btn btn-sm btn-primary">
-                Save
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  setEditing(false);
-                  setError(undefined);
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
-        ) : (
-          <>
-            {config.publicReplies.length ? (
-              <ul className="grid gap-0.5">
-                {config.publicReplies.map((r) => (
-                  <li key={r}>“{r}”</li>
-                ))}
-              </ul>
-            ) : (
-              <span className="text-muted">No public reply </span>
-            )}
-            <button type="button" className="linkbtn text-[13px]" onClick={() => setEditing(true)}>
-              {config.publicReplies.length ? 'Change' : 'Add one'}
-            </button>
-          </>
-        )}
-      </dd>
-    </>
+    <p>
+      {config.publicReplies.length ? (
+        <>
+          <span className="text-muted">
+            Reply under their comment{config.publicReplies.length > 1 ? ', one of' : ''}:
+          </span>{' '}
+          {config.publicReplies.map((r, i) => (
+            <span key={r}>
+              {i > 0 && <span className="text-muted"> or </span>}“{r}”
+            </span>
+          ))}
+        </>
+      ) : (
+        <span className="text-muted">No reply under their comment.</span>
+      )}{' '}
+      <button type="button" className="linkbtn text-[13px]" onClick={() => setEditing(true)}>
+        {config.publicReplies.length ? 'change' : 'add one'}
+      </button>
+    </p>
   );
 }
 
@@ -439,17 +436,17 @@ export function TriggersEditor({
   const allAccounts = useApi<{ accounts: AccountRef[] }>('/accounts').data?.accounts ?? [];
   const [formAccount, setFormAccount] = useState('');
   /**
-   * "Any post" means every post of the accounts a trigger listens on, which isn't obvious with
-   * more than one: "Every post on @a and @b", plus the Pages when it's on Facebook too.
+   * "Any post" means any post of the accounts a trigger listens on, which isn't obvious with
+   * more than one: "on any post of @a or @b", and the Pages' when it's on Facebook too.
    */
-  const everyPostOn = (accounts: string[] | null, p: Platform) => {
+  const anyPostOf = (accounts: string[] | null, p: Platform) => {
     const limited = accounts?.length
       ? allAccounts.filter((a) => accounts.includes(a.id))
       : accountsOn(allAccounts, p);
     const ig = limited.filter((a) => a.channel === 'instagram');
     const pages = p !== 'instagram' && limited.some((a) => a.channel === 'facebook');
-    const on = ig.length ? ` on ${ig.map((a) => `@${a.name}`).join(' and ')}` : '';
-    return `Every post${on}${pages ? ', and on your Facebook Pages' : ''}`;
+    const of = ig.length ? ` of ${ig.map((a) => `@${a.name}`).join(' or ')}` : '';
+    return `on any post${of}${pages ? `${of ? ', or' : ''} of your Facebook Pages` : ''}`;
   };
   const posts = useRecentPosts('/instagram/media', true, account);
   const [platform, setPlatform] = useState<Platform>('instagram');
@@ -486,6 +483,7 @@ export function TriggersEditor({
     if (!accountsOn(allAccounts, p).some((a) => a.id === formAccount)) setFormAccount('');
   }
   const [choosing, setChoosing] = useState<PostRequest>();
+  const [adding, setAdding] = useState(false);
 
   /** A change to a trigger, saved at once (it doesn't wait for Publish). */
   async function change(path: string, body?: unknown) {
@@ -543,9 +541,7 @@ export function TriggersEditor({
       platform !== 'facebook' &&
       config.mediaIds.length === 0 &&
       config.keywords.length === 0 &&
-      !window.confirm(
-        `This answers every comment: ${everyPostOn(accounts, platform).toLowerCase()}. Add it anyway?`,
-      )
+      !window.confirm(`This answers every comment ${anyPostOf(accounts, platform)}. Add it anyway?`)
     )
       return;
     setError(undefined);
@@ -554,242 +550,253 @@ export function TriggersEditor({
       formEl.reset();
       setPicked([]);
       setPickedStories([]);
+      setAdding(false);
       onChange();
     } catch (err) {
       setError(
         err instanceof ApiError && err.code === 'invalid_input'
-          ? 'Check the keywords, ref or replies (refs use letters, numbers, _ and -).'
-          : 'Couldn’t add the trigger.',
+          ? 'Check the words and replies. A link word can use letters, numbers, _ and -.'
+          : 'Couldn’t add it. Check your connection and try again.',
       );
     }
   }
 
+  /** Its opening words: "When someone comments “ADVENT”", with the words editable in place. */
+  const lead = (t: Trigger) => {
+    const c = t.config;
+    switch (c.type) {
+      case 'comment':
+        return (
+          <>
+            When someone comments <WordsEditor id={t.id} config={c} onChange={onChange} />
+          </>
+        );
+      case 'keyword':
+        return (
+          <>
+            When someone DMs <WordsEditor id={t.id} config={c} onChange={onChange} />
+          </>
+        );
+      case 'story_reply':
+        return (
+          <>
+            When someone replies <WordsEditor id={t.id} config={c} onChange={onChange} /> to{' '}
+            {c.storyIds.length ? 'your story' : 'any of your stories'}
+          </>
+        );
+      case 'story_mention':
+        return 'When someone mentions you in their story';
+      case 'welcome':
+        return 'When someone DMs you for the very first time';
+      case 'default_reply':
+        return 'When someone sends a DM that nothing else answers';
+      case 'ref':
+        return 'When someone opens your link';
+    }
+  };
+  const facebookOn = allAccounts.some((a) => a.channel === 'facebook');
+
   return (
     <div className="grid gap-4">
-      <h2 className="text-lg font-bold">What starts this automation</h2>
-      {!published && (
-        <p className="border-2 border-accent bg-surface px-3 py-2 text-[14px]">
-          Triggers only fire once the automation is published. Use “Run this draft” in Test chat
-          before then.
+      <div className="grid gap-1">
+        <h2 className="text-lg font-bold">What starts this automation</h2>
+        <p className="text-[13px] text-muted">
+          {published
+            ? 'Changes here go live right away.'
+            : 'Nothing starts it until you publish it. Try it first in Test chat.'}
         </p>
-      )}
-      <p className="text-[14px] text-muted">
-        A trigger is what starts this automation, like a comment word on a post or a DM keyword. An
-        automation can have several.
-        {published && ' Changes to triggers take effect right away, without publishing.'}
-      </p>
+      </div>
       <FormError message={changeError} />
-      <div className="grid gap-2">
-        {triggers.length === 0 && <p className="text-[14px] text-muted">No triggers yet.</p>}
+      {triggers.length === 0 && (
+        <p className="text-[14px]">Nothing starts it yet. Add a way below.</p>
+      )}
+      <div className="grid gap-3">
         {triggers.map((t) => {
           const c = t.config;
+          const p = platformOf(t.channels);
+          const accountChoices = accountsOn(allAccounts, p);
+          const postSpecific = c.type === 'comment' && c.mediaIds.length > 0;
+          const showPlatform = platformsFor(c.type).length > 1 && (facebookOn || p !== 'instagram');
+          const showAccount = accountChoices.length > 1 && !postSpecific;
+          const pickPosts = (kind: 'posts' | 'stories', ids: string[]) =>
+            setChoosing({
+              kind,
+              selected: ids,
+              onDone: async (picked) => {
+                await api(
+                  `/triggers/${t.id}`,
+                  {
+                    config:
+                      kind === 'posts' ? { ...c, mediaIds: picked } : { ...c, storyIds: picked },
+                  },
+                  'PATCH',
+                );
+                onChange();
+              },
+            });
           return (
-            <div key={t.id} className="grid gap-2 border-2 border-line p-3">
-              <div className="flex items-center gap-3">
-                <p className="min-w-0 flex-1 font-bold">{TRIGGER_TYPES[c.type]}</p>
-                {/* Where there's a choice, the Platform row below shows it instead. */}
-                {platformsFor(c.type).length === 1 && (
-                  <span className="chip">{platformText(t.channels)}</span>
-                )}
-                <Toggle
-                  on={t.enabled}
-                  label={`Turn ${t.enabled ? 'off' : 'on'} trigger ${triggerText(c)}`}
-                  onChange={(on) => change(`/triggers/${t.id}`, { enabled: on })}
-                />
-                <button
-                  type="button"
-                  className="linkbtn text-[13px] text-danger"
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        published
-                          ? `Remove “${triggerText(c)}”? It stops starting this automation right away.`
-                          : `Remove “${triggerText(c)}”?`,
-                      )
-                    )
-                      void change(`/triggers/${t.id}`);
-                  }}
-                >
-                  Remove
-                </button>
+            <div
+              key={t.id}
+              className={`grid gap-2.5 border-2 p-3 text-[14px] ${t.enabled ? 'border-line' : 'border-dashed border-line'}`}
+            >
+              <div className="flex items-start gap-3">
+                <p className="min-w-0 flex-1 text-[15px] font-bold leading-snug">{lead(t)}</p>
+                <span className="flex shrink-0 items-center gap-1.5 text-[13px]">
+                  <Toggle
+                    on={t.enabled}
+                    label={`Turn ${t.enabled ? 'off' : 'on'}: ${triggerText(c)}`}
+                    onChange={(on) => change(`/triggers/${t.id}`, { enabled: on })}
+                  />
+                  {t.enabled ? 'On' : 'Off'}
+                </span>
               </div>
-              <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5 text-[14px]">
-                {platformsFor(c.type).length > 1 && (
-                  <>
-                    <dt className="text-muted">
-                      <label htmlFor={`platform-${t.id}`}>Platform</label>
-                    </dt>
-                    <dd>
-                      <select
-                        id={`platform-${t.id}`}
-                        className="input w-auto py-1 text-[14px]"
-                        value={platformOf(t.channels)}
-                        onChange={(e) => {
-                          const p = e.target.value as Platform;
-                          // An account that isn't on the new platform would never hear anything.
-                          const on = accountsOn(allAccounts, p).map((a) => a.id);
-                          change(`/triggers/${t.id}`, {
-                            channels: channelsFor(p),
-                            ...(t.accounts?.some((a) => !on.includes(a)) ? { accounts: null } : {}),
-                          });
-                        }}
-                      >
-                        {platformsFor(c.type).map((p) => (
-                          <option key={p} value={p}>
-                            {PLATFORMS[p]}
-                          </option>
-                        ))}
-                      </select>
-                    </dd>
-                  </>
-                )}
-                {c.type === 'story_reply' && (
-                  <>
-                    <dt className="text-muted">Stories</dt>
-                    <dd className="flex flex-wrap items-center gap-2">
-                      <PostStrip
-                        ids={c.storyIds}
-                        posts={stories.seen}
-                        every="Every story"
-                        missing="Ended story"
-                      />
-                      {stories.state !== 'not_connected' && (
-                        <button
-                          type="button"
-                          className="linkbtn text-[13px]"
-                          onClick={() =>
-                            setChoosing({
-                              kind: 'stories',
-                              selected: c.storyIds,
-                              onDone: async (ids) => {
-                                await api(
-                                  `/triggers/${t.id}`,
-                                  { config: { ...c, storyIds: ids } },
-                                  'PATCH',
-                                );
-                                onChange();
-                              },
-                            })
-                          }
-                        >
-                          {c.storyIds.length ? 'Change' : 'Pick stories'}
-                        </button>
-                      )}
-                    </dd>
-                  </>
-                )}
-                {c.type === 'comment' && platformOf(t.channels) === 'facebook' && (
-                  <>
-                    <dt className="text-muted">Posts</dt>
-                    <dd className="text-[13px] text-muted">Every post on your Facebook Pages</dd>
-                  </>
-                )}
-                {c.type === 'comment' && platformOf(t.channels) !== 'facebook' && (
-                  <>
-                    <dt className="text-muted">Posts</dt>
-                    <dd className="flex flex-wrap items-center gap-2">
-                      <PostStrip
-                        ids={c.mediaIds}
-                        posts={knownPosts}
-                        every={everyPostOn(t.accounts, platformOf(t.channels))}
-                      />
-                      {posts.state !== 'not_connected' && (
-                        <button
-                          type="button"
-                          className="linkbtn text-[13px]"
-                          onClick={() =>
-                            setChoosing({
-                              kind: 'posts',
-                              selected: c.mediaIds,
-                              onDone: async (ids) => {
-                                await api(
-                                  `/triggers/${t.id}`,
-                                  { config: { ...c, mediaIds: ids } },
-                                  'PATCH',
-                                );
-                                onChange();
-                              },
-                            })
-                          }
-                        >
-                          {c.mediaIds.length ? 'Change' : 'Pick posts'}
-                        </button>
-                      )}
-                    </dd>
-                  </>
-                )}
-                {accountsOn(allAccounts, platformOf(t.channels)).length > 1 &&
-                  !(c.type === 'comment' && c.mediaIds.length > 0) && (
-                    <>
-                      <dt className="text-muted">
-                        <label htmlFor={`account-${t.id}`}>Account</label>
-                      </dt>
-                      <dd>
-                        <select
-                          id={`account-${t.id}`}
-                          className="input w-auto max-w-full py-1 text-[14px]"
-                          value={
-                            t.accounts?.length === 1
-                              ? t.accounts[0]
-                              : t.accounts?.length
-                                ? 'several'
-                                : ''
-                          }
-                          onChange={(e) =>
-                            change(`/triggers/${t.id}`, {
-                              accounts: e.target.value ? [e.target.value] : null,
-                            })
-                          }
-                        >
-                          <option value="">Every account</option>
-                          {(t.accounts?.length ?? 0) > 1 && (
-                            <option value="several" disabled>
-                              Several accounts
-                            </option>
-                          )}
-                          {accountsOn(allAccounts, platformOf(t.channels)).map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {accountLabel(a, platformOf(t.channels) === 'all')}
-                            </option>
-                          ))}
-                        </select>
-                      </dd>
-                    </>
-                  )}
-                {(c.type === 'comment' || c.type === 'keyword' || c.type === 'story_reply') && (
-                  <KeywordsRow id={t.id} config={c} onChange={onChange} />
-                )}
-                {c.type === 'comment' && (
-                  <>
-                    <dt className="text-muted">Repeats</dt>
-                    <dd>
-                      {c.everyComment ? 'Every comment' : 'Once per person'}{' '}
+
+              {c.type === 'comment' && p === 'facebook' && (
+                <p className="text-muted">on any post of your Facebook Pages</p>
+              )}
+              {c.type === 'comment' && p !== 'facebook' && (
+                <div className="grid gap-2">
+                  <p>
+                    <span className="text-muted">
+                      {c.mediaIds.length === 0
+                        ? anyPostOf(t.accounts, p)
+                        : c.mediaIds.length === 1
+                          ? `on this ${kindWord(knownPosts.find((m) => m.id === c.mediaIds[0]))}:`
+                          : `on these ${c.mediaIds.length} posts:`}
+                    </span>{' '}
+                    {posts.state !== 'not_connected' && (
                       <button
                         type="button"
-                        className="linkbtn"
-                        onClick={() =>
-                          change(`/triggers/${t.id}`, {
-                            config: { ...c, everyComment: !c.everyComment },
-                          })
-                        }
+                        className="linkbtn text-[13px]"
+                        onClick={() => pickPosts('posts', c.mediaIds)}
                       >
-                        {c.everyComment ? 'Answer once per person' : 'Answer every comment'}
+                        {c.mediaIds.length ? 'change' : 'pick a post'}
                       </button>
-                    </dd>
-                  </>
-                )}
-                {c.type === 'comment' && <RepliesRow id={t.id} config={c} onChange={onChange} />}
-                {c.type === 'ref' && (
-                  <>
-                    <dt className="text-muted">Ref</dt>
-                    <dd className="break-words">{c.ref}</dd>
-                  </>
-                )}
-              </dl>
-              {c.type === 'comment' &&
-                published &&
-                t.enabled &&
-                platformOf(t.channels) !== 'facebook' && <EarlierComments triggerId={t.id} />}
+                    )}
+                  </p>
+                  {c.mediaIds.length > 0 && (
+                    <PostList ids={c.mediaIds} posts={knownPosts} loading={lookup.loading} />
+                  )}
+                </div>
+              )}
+              {c.type === 'story_reply' && c.storyIds.length > 0 && (
+                <PostStrip ids={c.storyIds} posts={stories.seen} missing="Ended story" />
+              )}
+              {c.type === 'story_reply' && stories.state !== 'not_connected' && (
+                <p>
+                  <button
+                    type="button"
+                    className="linkbtn text-[13px]"
+                    onClick={() => pickPosts('stories', c.storyIds)}
+                  >
+                    {c.storyIds.length ? 'change the story' : 'pick a story'}
+                  </button>
+                </p>
+              )}
+              {c.type === 'ref' && (
+                <div className="grid gap-1">
+                  {accountChoices
+                    .filter((a) => !t.accounts?.length || t.accounts.includes(a.id))
+                    .map((a) => {
+                      const link =
+                        a.channel === 'instagram'
+                          ? `https://ig.me/m/${a.name}?ref=${c.ref}`
+                          : `https://m.me/${a.id}?ref=${c.ref}`;
+                      return (
+                        <code key={a.id} className="break-all text-[13px]">
+                          {link}
+                        </code>
+                      );
+                    })}
+                  <p className="text-[13px] text-muted">
+                    Put it in your bio or a story. It opens a DM that starts this automation.
+                  </p>
+                </div>
+              )}
+
+              {c.type === 'comment' && (
+                <p>
+                  <span className="text-muted">
+                    {c.everyComment
+                      ? 'They get it every time they comment.'
+                      : 'Each person gets it once.'}
+                  </span>{' '}
+                  <button
+                    type="button"
+                    className="linkbtn text-[13px]"
+                    onClick={() =>
+                      change(`/triggers/${t.id}`, {
+                        config: { ...c, everyComment: !c.everyComment },
+                      })
+                    }
+                  >
+                    {c.everyComment ? 'once per person instead' : 'every comment instead'}
+                  </button>
+                </p>
+              )}
+              {c.type === 'comment' && <RepliesRow id={t.id} config={c} onChange={onChange} />}
+
+              {(showPlatform || showAccount) && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-muted">Listens on</span>
+                  {showPlatform && (
+                    <select
+                      aria-label="Where it listens"
+                      className="input w-auto py-1 text-[14px]"
+                      value={p}
+                      onChange={(e) => {
+                        const next = e.target.value as Platform;
+                        // An account that isn't on the new platform would never hear anything.
+                        const on = accountsOn(allAccounts, next).map((a) => a.id);
+                        change(`/triggers/${t.id}`, {
+                          channels: channelsFor(next),
+                          ...(t.accounts?.some((a) => !on.includes(a)) ? { accounts: null } : {}),
+                        });
+                      }}
+                    >
+                      {platformsFor(c.type).map((x) => (
+                        <option key={x} value={x}>
+                          {PLATFORMS[x]}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {showAccount && (
+                    <select
+                      aria-label="Which account"
+                      className="input w-auto max-w-full py-1 text-[14px]"
+                      value={
+                        t.accounts?.length === 1
+                          ? t.accounts[0]
+                          : t.accounts?.length
+                            ? 'several'
+                            : ''
+                      }
+                      onChange={(e) =>
+                        change(`/triggers/${t.id}`, {
+                          accounts: e.target.value ? [e.target.value] : null,
+                        })
+                      }
+                    >
+                      <option value="">every account</option>
+                      {(t.accounts?.length ?? 0) > 1 && (
+                        <option value="several" disabled>
+                          several accounts
+                        </option>
+                      )}
+                      {accountChoices.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {accountLabel(a, p === 'all')}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              )}
+
+              {c.type === 'comment' && published && t.enabled && p !== 'facebook' && (
+                <EarlierComments triggerId={t.id} />
+              )}
               {t.enabled &&
                 others.flatMap((o) => {
                   const what = triggerOverlap(t, o);
@@ -805,201 +812,233 @@ export function TriggersEditor({
                       ]
                     : [];
                 })}
+              <button
+                type="button"
+                className="linkbtn justify-self-end text-[13px] text-danger"
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      published
+                        ? 'Remove this way of starting it? It stops right away.'
+                        : 'Remove this way of starting it?',
+                    )
+                  )
+                    void change(`/triggers/${t.id}`);
+                }}
+              >
+                Remove
+              </button>
             </div>
           );
         })}
       </div>
 
-      <form onSubmit={add} className="grid gap-3 border-t-2 border-line pt-4">
-        <h3 className="font-bold">Add a trigger</h3>
-        <Select
-          label="Platform"
-          value={platform}
-          onChange={(e) => choosePlatform(e.target.value as Platform)}
-        >
-          {(Object.keys(PLATFORMS) as Platform[]).map((p) => (
-            <option key={p} value={p}>
-              {PLATFORMS[p]}
-            </option>
-          ))}
-        </Select>
-        <Select
-          label="When someone…"
-          value={type}
-          onChange={(e) => setType(e.target.value as TriggerConfig['type'])}
-        >
-          {TYPES_ON[platform].map((k) => (
-            <option key={k} value={k}>
-              {WHEN[k]}
-            </option>
-          ))}
-        </Select>
-        {accountsOn(allAccounts, platform).length > 1 && !(type === 'comment' && picked.length) && (
+      {triggers.length > 0 && !adding ? (
+        <button type="button" className="btn btn-sm w-fit" onClick={() => setAdding(true)}>
+          + Add another way to start it
+        </button>
+      ) : (
+        <form onSubmit={add} className="grid gap-3 border-t-2 border-line pt-4">
+          <div className="flex items-center gap-3">
+            <h3 className="flex-1 font-bold">
+              {triggers.length ? 'Another way to start it' : 'Add a way to start it'}
+            </h3>
+            {triggers.length > 0 && (
+              <button
+                type="button"
+                className="linkbtn text-[13px]"
+                onClick={() => setAdding(false)}
+              >
+                Cancel
+              </button>
+            )}
+          </div>
           <Select
-            label="On which account"
-            value={formAccount}
-            onChange={(e) => setFormAccount(e.target.value)}
-            hint={
-              formAccount
-                ? 'Only messages and comments to this account start it.'
-                : 'Messages and comments to any of your accounts start it.'
-            }
+            label="When someone…"
+            value={type}
+            onChange={(e) => setType(e.target.value as TriggerConfig['type'])}
           >
-            <option value="">Every account</option>
-            {accountsOn(allAccounts, platform).map((a) => (
-              <option key={a.id} value={a.id}>
-                {accountLabel(a, platform === 'all')}
+            {TYPES_ON[platform].map((k) => (
+              <option key={k} value={k}>
+                {WHEN[k]}
               </option>
             ))}
           </Select>
-        )}
-
-        {type === 'comment' && platform === 'facebook' && (
-          <p className="text-[13px] text-muted">
-            Answers comments on any post of your Facebook Pages.
-          </p>
-        )}
-        {type === 'comment' && platform !== 'facebook' && (
-          <fieldset className="grid gap-2">
-            <legend className="mb-1 text-sm font-bold">On which posts</legend>
-            {posts.state === 'not_connected' ? (
-              <p className="text-[13px] text-muted">
-                Every post. <Link to="/channels/instagram">Connect Instagram</Link> to pick specific
-                ones.
-              </p>
-            ) : (
-              <div className="flex flex-wrap items-center gap-2">
-                <PostStrip
-                  ids={picked}
-                  posts={knownPosts}
-                  every={everyPostOn(formAccount ? [formAccount] : null, platform)}
-                />
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() =>
-                    setChoosing({ kind: 'posts', selected: picked, onDone: setPicked })
-                  }
-                >
-                  {picked.length ? 'Change posts' : 'Pick posts'}
-                </button>
-              </div>
-            )}
-          </fieldset>
-        )}
-
-        {type === 'story_reply' && (
-          <fieldset className="grid gap-2">
-            <legend className="mb-1 text-sm font-bold">On which stories</legend>
-            {stories.state === 'not_connected' ? (
-              <p className="text-[13px] text-muted">
-                Every story. <Link to="/channels/instagram">Connect Instagram</Link> to pick
-                specific ones.
-              </p>
-            ) : (
-              <div className="flex flex-wrap items-center gap-2">
-                <PostStrip ids={pickedStories} posts={stories.seen} every="Every story" />
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() =>
-                    setChoosing({
-                      kind: 'stories',
-                      selected: pickedStories,
-                      onDone: setPickedStories,
-                    })
-                  }
-                >
-                  {pickedStories.length ? 'Change stories' : 'Pick stories'}
-                </button>
-              </div>
-            )}
-          </fieldset>
-        )}
-
-        {type === 'story_mention' && (
-          <p className="border-2 border-line bg-surface-2 px-3 py-2 text-[13px]">
-            Fires when someone tags you in their own story. That counts as them messaging you, so
-            the automation can DM them back, like a thank-you with a link.
-          </p>
-        )}
-
-        {(type === 'keyword' || type === 'comment' || type === 'story_reply') && (
-          <>
-            <Field
-              label={type === 'keyword' ? 'Keywords' : 'With these keywords (optional)'}
-              name="keywords"
-              required={type === 'keyword'}
-              placeholder="WORKSHOP, workshop info"
-              hint={
-                type === 'comment'
-                  ? 'Leave empty to answer every comment. Separate several with commas.'
-                  : type === 'story_reply'
-                    ? 'Leave empty to answer every reply. Separate several with commas.'
-                    : 'Separate several with commas. Case and punctuation don’t matter.'
-              }
-            />
+          {(facebookOn || platform !== 'instagram') && (
             <Select
-              key={type}
-              label="Match"
-              name="match"
-              defaultValue={type === 'keyword' ? 'exact' : 'contains'}
+              label="Where"
+              value={platform}
+              onChange={(e) => choosePlatform(e.target.value as Platform)}
             >
-              <option value="exact">The whole message</option>
-              <option value="contains">Anywhere, as a whole word</option>
-              <option value="starts_with">The start of the message</option>
+              {(Object.keys(PLATFORMS) as Platform[])
+                .filter((x) => TYPES_ON[x].includes(type) || x === platform)
+                .map((x) => (
+                  <option key={x} value={x}>
+                    {PLATFORMS[x]}
+                  </option>
+                ))}
             </Select>
-          </>
-        )}
+          )}
+          {accountsOn(allAccounts, platform).length > 1 &&
+            !(type === 'comment' && picked.length) && (
+              <Select
+                label="Which account"
+                value={formAccount}
+                onChange={(e) => setFormAccount(e.target.value)}
+              >
+                <option value="">Every account</option>
+                {accountsOn(allAccounts, platform).map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {accountLabel(a, platform === 'all')}
+                  </option>
+                ))}
+              </Select>
+            )}
 
-        {type === 'comment' && (
-          <>
-            <TextArea
-              label="Public replies under the comment (optional)"
-              name="publicReplies"
-              rows={3}
-              placeholder={'Check your DMs! 📩\nSent you a message 💌'}
-              hint="One per line. Each comment gets one, picked at random, so replies don’t all look the same."
-            />
-            <label className="flex cursor-pointer items-center gap-3">
-              <input type="checkbox" name="everyComment" className="h-5 w-5" />
-              <span className="grid leading-tight">
-                <span className="font-bold">Answer every comment from the same person</span>
-                <span className="text-[13px] text-muted">
-                  Off: one reply and DM per person, so someone tagging five friends isn’t answered
-                  five times. If they comment again later without having tapped or written back,
-                  they get one more try. Test chat always answers.
-                </span>
-              </span>
-            </label>
-            <p className="border-2 border-line bg-surface-2 px-3 py-2 text-[13px]">
-              The automation’s first message is sent as Instagram’s private reply to the comment.
-              Instagram allows only one until they write back, so give that first message a quick
-              reply or button.
+          {type === 'comment' && platform === 'facebook' && (
+            <p className="text-[13px] text-muted">On any post of your Facebook Pages.</p>
+          )}
+          {type === 'comment' && platform !== 'facebook' && (
+            <fieldset className="grid gap-2">
+              <legend className="mb-1 text-sm font-bold">On which post</legend>
+              {posts.state === 'not_connected' ? (
+                <p className="text-[13px] text-muted">
+                  Any post. <Link to="/channels/instagram">Connect Instagram</Link> to pick one.
+                </p>
+              ) : (
+                <>
+                  {picked.length > 0 ? (
+                    <PostList ids={picked} posts={knownPosts} loading={false} />
+                  ) : (
+                    <p className="text-[13px] text-muted">
+                      {anyPostOf(formAccount ? [formAccount] : null, platform).replace(
+                        /^on a/,
+                        'A',
+                      )}
+                      , until you pick one.
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-sm w-fit"
+                    onClick={() =>
+                      setChoosing({ kind: 'posts', selected: picked, onDone: setPicked })
+                    }
+                  >
+                    {picked.length ? 'Change' : 'Pick the post'}
+                  </button>
+                </>
+              )}
+            </fieldset>
+          )}
+
+          {type === 'story_reply' && (
+            <fieldset className="grid gap-2">
+              <legend className="mb-1 text-sm font-bold">On which story</legend>
+              {stories.state === 'not_connected' ? (
+                <p className="text-[13px] text-muted">
+                  Any story. <Link to="/channels/instagram">Connect Instagram</Link> to pick one.
+                </p>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <PostStrip ids={pickedStories} posts={stories.seen} every="Any story" />
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() =>
+                      setChoosing({
+                        kind: 'stories',
+                        selected: pickedStories,
+                        onDone: setPickedStories,
+                      })
+                    }
+                  >
+                    {pickedStories.length ? 'Change' : 'Pick a story'}
+                  </button>
+                </div>
+              )}
+            </fieldset>
+          )}
+
+          {type === 'story_mention' && (
+            <p className="text-[13px] text-muted">
+              When someone tags you in their story, they can get a thank-you DM, with a link if you
+              like.
             </p>
-          </>
-        )}
+          )}
 
-        {type === 'ref' && (
-          <Field
-            label="Ref"
-            name="ref"
-            required
-            placeholder="spring-sale"
-            hint={`The word after ref= in your link, like ${
-              platform === 'facebook'
-                ? 'm.me/yourpage?ref=spring-sale'
-                : platform === 'instagram'
-                  ? `ig.me/m/${igAccounts[0]?.username ?? 'you'}?ref=spring-sale`
-                  : 'ig.me/m/you?ref=spring-sale or m.me/yourpage?ref=spring-sale'
-            }. Pasting the whole link works too.`}
-          />
-        )}
-        <button type="submit" className="btn w-fit">
-          Add trigger
-        </button>
-        <FormError message={error} />
-      </form>
+          {(type === 'keyword' || type === 'comment' || type === 'story_reply') && (
+            <>
+              <Field
+                label={
+                  type === 'keyword'
+                    ? 'The word they DM'
+                    : type === 'comment'
+                      ? 'The word they comment'
+                      : 'The word they reply'
+                }
+                name="keywords"
+                required={type === 'keyword'}
+                placeholder={type === 'keyword' ? 'GUIDE' : 'ADVENT'}
+                hint={
+                  type === 'keyword'
+                    ? 'Several? Separate them with commas. Capitals don’t matter.'
+                    : 'Leave it empty to answer anything. Several? Separate them with commas.'
+                }
+              />
+              <Select
+                key={type}
+                label="The word counts"
+                name="match"
+                defaultValue={type === 'keyword' ? 'exact' : 'contains'}
+              >
+                <option value="contains">Anywhere in it</option>
+                <option value="exact">Only as the whole message</option>
+                <option value="starts_with">Only at the start</option>
+              </Select>
+            </>
+          )}
+
+          {type === 'comment' && (
+            <>
+              <TextArea
+                label="Reply under their comment (optional)"
+                name="publicReplies"
+                rows={3}
+                placeholder={'Check your DMs! 📩\nSent you a message 💌'}
+                hint="One per line: each comment gets one of them at random."
+              />
+              <label className="flex cursor-pointer items-center gap-3">
+                <input type="checkbox" name="everyComment" className="h-5 w-5" />
+                <span className="grid leading-tight">
+                  <span className="font-bold">Answer every comment, not once per person</span>
+                  <span className="text-[13px] text-muted">
+                    Leave it off so someone tagging five friends gets one DM, not five.
+                  </span>
+                </span>
+              </label>
+            </>
+          )}
+
+          {type === 'ref' && (
+            <Field
+              label="A word for your link"
+              name="ref"
+              required
+              placeholder="spring-sale"
+              hint={`It goes at the end of your link: ${
+                platform === 'facebook'
+                  ? 'm.me/yourpage?ref=spring-sale'
+                  : `ig.me/m/${igAccounts[0]?.username ?? 'you'}?ref=spring-sale`
+              }. Pasting a whole link works too.`}
+            />
+          )}
+          <button type="submit" className="btn btn-primary w-fit">
+            Add
+          </button>
+          <FormError message={error} />
+        </form>
+      )}
 
       <PostDialog
         request={choosing}
@@ -1097,7 +1136,7 @@ const postDate = (m: InstagramMedia) =>
 export function PostThumb({
   post,
   className = '',
-  missing = 'Older post',
+  missing = 'Post',
 }: {
   post?: InstagramMedia;
   className?: string;
@@ -1122,6 +1161,58 @@ export function PostThumb({
         </span>
       )}
     </span>
+  );
+}
+
+/** "reel" or "post", for a sentence about it. */
+const kindWord = (m?: InstagramMedia) =>
+  m?.kind === 'reel' || m?.kind === 'video' ? 'reel' : 'post';
+
+/** The posts a trigger watches, each with its picture, date and the start of its caption. */
+function PostList({
+  ids,
+  posts,
+  loading,
+}: {
+  ids: string[];
+  posts: InstagramMedia[];
+  loading: boolean;
+}) {
+  const byId = new Map(posts.map((p) => [p.id, p]));
+  return (
+    <ul className="grid gap-2">
+      {ids.map((id) => {
+        const post = byId.get(id);
+        return (
+          <li key={id} className="flex items-center gap-3">
+            <PostThumb
+              post={post}
+              missing={loading ? '…' : 'Post'}
+              className="w-16 shrink-0 border-2 border-line"
+            />
+            <span className="grid min-w-0 gap-0.5 text-[13px] leading-snug">
+              {post ? (
+                <>
+                  <span className="font-bold">
+                    {kindWord(post) === 'reel' ? 'Reel' : 'Post'} from {postDate(post)}
+                  </span>
+                  {post.caption && <span className="line-clamp-2 text-muted">{post.caption}</span>}
+                  {post.permalink && (
+                    <a href={post.permalink} target="_blank" rel="noreferrer" className="w-fit">
+                      Open on Instagram
+                    </a>
+                  )}
+                </>
+              ) : (
+                <span className="text-muted">
+                  {loading ? 'Loading its picture…' : 'Instagram didn’t send its picture.'}
+                </span>
+              )}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 

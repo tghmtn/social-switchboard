@@ -27,6 +27,7 @@ import {
   useApi,
 } from '../api';
 import { Inspector } from '../builder/Inspector';
+import { MessagePreview } from '../builder/Preview';
 import { StepNode, type StepNodeType } from '../builder/StepNode';
 import { ExitsEditor, StepOutline } from '../builder/StepOutline';
 import { ADDABLE, defaultStep, newId, STEP_META } from '../builder/steps';
@@ -433,6 +434,21 @@ function Editor({
   };
   // Errors first.
   const problems = [...errors, ...warnings];
+  // The first message someone gets, found by following the steps from Start.
+  const firstMessage = (() => {
+    const start = nodes.find((n) => n.data.step.type === 'start');
+    const queue = start ? [start.id] : [];
+    const seen = new Set<string>();
+    while (queue.length) {
+      const id = queue.shift() as string;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const node = nodes.find((n) => n.id === id);
+      if (node?.data.step.type === 'message') return node;
+      for (const e of edges) if (e.source === id) queue.push(e.target);
+    }
+    return undefined;
+  })();
   const problemList = (open: (nodeId: string) => void) => (
     <ul className="grid gap-2">
       {problems.map((i) => (
@@ -482,7 +498,7 @@ function Editor({
           {!published ? (
             <span className="chip">Draft</span>
           ) : on ? (
-            <span className="chip chip-success">Live · v{latest?.number}</span>
+            <span className="chip chip-success">Live</span>
           ) : (
             <span className="chip">Off</span>
           )}
@@ -714,17 +730,31 @@ function Editor({
                 />
               </div>
             ) : (
-              <div className="grid gap-4">
-                <p className="text-[15px] text-muted">
-                  Select a step to edit it. Select <b>Start</b> to set the keywords that begin this
-                  automation. Drag from an output on the right of a step to the next step to connect
-                  them.
-                </p>
-                {problems.length === 0 ? (
-                  <p className="chip chip-success w-fit">No problems found</p>
-                ) : (
-                  problemList(selectNode)
+              // Nothing picked: the automation at a glance, what starts it and what they get.
+              <div className="grid gap-6">
+                {problems.length > 0 && problemList(selectNode)}
+                <TriggersEditor
+                  flowId={flowId}
+                  triggers={detail.triggers}
+                  published={published}
+                  onChange={() => void reloadDetail()}
+                />
+                {firstMessage && firstMessage.data.step.type === 'message' && (
+                  <section className="grid gap-2 border-t-2 border-line pt-4">
+                    <h2 className="text-lg font-bold">What they get first</h2>
+                    <MessagePreview data={firstMessage.data.step.data} />
+                    <button
+                      type="button"
+                      className="linkbtn w-fit text-[13px]"
+                      onClick={() => selectNode(firstMessage.id)}
+                    >
+                      Change this message
+                    </button>
+                  </section>
                 )}
+                <p className="text-[13px] text-muted">
+                  To change any step, click it on the left. To add one, use + Add step.
+                </p>
               </div>
             )}
           </div>

@@ -9,6 +9,7 @@ import type {
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { Field, Select, TextArea } from '../ui';
+import { MessagePreview } from './Preview';
 import { newId, STEP_META } from './steps';
 
 // Forms for each step type. Every edit calls onChange with a whole new step; the editor saves it.
@@ -209,31 +210,50 @@ function MessageForm({ step, onChange, ctx }: Props<'message'> & { ctx: Ctx }) {
     set({ parts: d.parts.map((x, j) => (j === i ? p : x)) });
   const setButton = (i: number, b: Button) =>
     set({ buttons: d.buttons.map((x, j) => (j === i ? b : x)) });
+  /** Puts their first name where the cursor is (or at the end). */
+  const addName = (i: number, text: string) => {
+    const box = document.getElementById(`part-${step.id}-${i}`) as HTMLTextAreaElement | null;
+    const at = box?.selectionStart ?? text.length;
+    const name = '{{first_name | there}}';
+    setPart(i, { type: 'text', text: `${text.slice(0, at)}${name}${text.slice(at)}` });
+  };
 
   return (
     <>
-      <Group title="Content">
+      <div className="grid gap-2">
+        <span className="text-label uppercase text-muted">How it looks in their DMs</span>
+        <MessagePreview data={d} />
+      </div>
+      <Group title="What it says">
         {d.parts.map((p, i) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: these items have no id and every input is controlled
           <div key={`${i}-${p.type}`} className="grid gap-2 border-2 border-line p-3">
-            <div className="flex items-center justify-between">
-              <span className="text-label uppercase text-muted">{PART_NAMES[p.type]}</span>
-              {d.parts.length > 1 && (
+            {d.parts.length > 1 && (
+              <div className="flex items-center justify-between">
+                <span className="text-label uppercase text-muted">{PART_NAMES[p.type]}</span>
                 <Remove
                   label={`Remove ${PART_NAMES[p.type].toLowerCase()}`}
                   onClick={() => set({ parts: d.parts.filter((_, j) => j !== i) })}
                 />
-              )}
-            </div>
+              </div>
+            )}
             {p.type === 'text' && (
-              <TextArea
-                label="Text"
-                value={p.text}
-                rows={4}
-                maxLength={2000}
-                onChange={(e) => setPart(i, { ...p, text: e.target.value })}
-                hint="To greet them by name, type {{first_name | there}}: it shows their first name, or “there” if it isn’t known."
-              />
+              <>
+                <TextArea
+                  id={`part-${step.id}-${i}`}
+                  label="Text"
+                  value={p.text}
+                  rows={4}
+                  maxLength={2000}
+                  onChange={(e) => setPart(i, { ...p, text: e.target.value })}
+                />
+                <p className="flex flex-wrap items-center gap-x-2 text-[13px] text-muted">
+                  <button type="button" className="linkbtn" onClick={() => addName(i, p.text)}>
+                    + Their first name
+                  </button>
+                  <span>shows their name, or “there” if Instagram hasn’t told us.</span>
+                </p>
+              </>
             )}
             {p.type === 'image' && (
               <Field
@@ -358,7 +378,7 @@ function MessageForm({ step, onChange, ctx }: Props<'message'> & { ctx: Ctx }) {
                 label="Link"
                 value={b.url}
                 onChange={(e) => setButton(i, { ...b, url: e.target.value })}
-                hint="The whole link, starting with https://. Their details, like {{email}}, are filled in for each person."
+                hint="The whole link, starting with https://"
               />
             )}
           </div>
@@ -366,7 +386,7 @@ function MessageForm({ step, onChange, ctx }: Props<'message'> & { ctx: Ctx }) {
       </Group>
 
       <Group
-        title={`Quick replies (${d.quickReplies.length})`}
+        title={`Reply choices (${d.quickReplies.length})`}
         action={
           d.quickReplies.length < 13 && (
             <button
@@ -388,7 +408,8 @@ function MessageForm({ step, onChange, ctx }: Props<'message'> & { ctx: Ctx }) {
       >
         {d.quickReplies.length === 0 && (
           <p className="text-[13px] text-muted">
-            Add quick replies to wait for a choice and branch on it.
+            Tap-to-answer choices under the message, like “Yes” and “No”. Each can lead to its own
+            next step.
           </p>
         )}
         {d.quickReplies.map((q, i) => (

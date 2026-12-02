@@ -736,20 +736,23 @@ export const instagramRoutes =
       const now = Date.now();
       const found = await Promise.all(
         posts.map(async (id) => {
-          const account = accounts.find((a) => a.igUserId === owners.get(id)) ?? accounts[0];
-          if (!account?.token) return undefined;
-          const host = account.apiHost === 'facebook' ? 'facebook' : 'instagram';
-          const key = `${account.id}:${id}`;
+          const key = `${workspace.id}:${id}`;
           const cached = postCache.get(key);
           if (cached && now - cached.at < POST_CACHE_MS) return cached.post;
-          try {
-            const post = postSummary(await graph.mediaById(account.token, host, id));
-            postCache.set(key, { at: now, post });
-            if (postCache.size > 500) postCache.delete(postCache.keys().next().value ?? '');
-            return post;
-          } catch {
-            return undefined; // deleted, or not this account's: no picture
+          // Its own account first; the others if that one can't say (owner not known yet).
+          const owner = accounts.find((a) => a.igUserId === owners.get(id));
+          for (const account of owner ? [owner] : accounts) {
+            try {
+              const host = account.apiHost === 'facebook' ? 'facebook' : 'instagram';
+              const post = postSummary(await graph.mediaById(account.token as string, host, id));
+              postCache.set(key, { at: now, post });
+              if (postCache.size > 500) postCache.delete(postCache.keys().next().value ?? '');
+              return post;
+            } catch {
+              // deleted, or not this account's: try the next
+            }
           }
+          return undefined;
         }),
       );
       return { media: found.filter((m) => m !== undefined) };

@@ -6,9 +6,10 @@ import {
   type FlowSummary,
   type InstagramMedia,
   type Starter,
+  type Trigger,
   useApi,
 } from '../api';
-import { PostThumb } from '../builder/Triggers';
+import { PostThumb, triggerText } from '../builder/Triggers';
 import { AccountChip } from '../components/AccountChip';
 import { AccountFilter, accountIds } from '../components/AccountFilter';
 import { SquareIcon, type SquareIconName } from '../components/SquareIcons';
@@ -62,6 +63,10 @@ export function Automations() {
       : null,
   );
   const posts = new Map(lookup.data?.media.map((m) => [m.id, m]));
+  // What starts each one, in a few words.
+  const allTriggers = useApi<{ triggers: Trigger[] }>('/triggers').data?.triggers ?? [];
+  const startsWith = (flowId: string) =>
+    allTriggers.filter((t) => t.flowId === flowId && t.enabled).map((t) => triggerText(t.config));
 
   // The copy opens in the builder, ready for its own keywords and name.
   async function duplicate(f: FlowSummary) {
@@ -192,7 +197,7 @@ export function Automations() {
                     ) : !f.on ? (
                       <span className="chip">Off</span>
                     ) : (
-                      <span className="chip chip-success">Live · v{f.publishedNumber}</span>
+                      <span className="chip chip-success">Live</span>
                     )}
                     {live && f.hasUnpublishedChanges && (
                       <span className="chip chip-orange">Edits not published</span>
@@ -207,33 +212,23 @@ export function Automations() {
                         return a ? <AccountChip key={id} account={a} /> : null;
                       })
                     ) : (
-                      <span className="chip label-chip px-1.5 py-0">Any account</span>
+                      <span className="chip label-chip px-1.5 py-0">Every account</span>
                     )}
                   </p>
                 )}
-                {/* Phones: the numbers on one line. */}
-                <p className="text-[13px] text-muted sm:hidden">
-                  {f.triggers} {f.triggers === 1 ? 'way' : 'ways'} in · used {f.totalRuns}{' '}
-                  {f.totalRuns === 1 ? 'time' : 'times'}
-                  {f.activeRuns ? ` · ${f.activeRuns} going now` : ''} · edited{' '}
-                  {timeAgo(f.updatedAt)}
+                <p className="text-[14px]">
+                  {startsWith(f.id).length ? (
+                    startsWith(f.id).join(' · ')
+                  ) : (
+                    <span className="text-muted">Nothing starts it yet</span>
+                  )}
                 </p>
-                <dl className="hidden grid-cols-3 gap-3 text-[13px] sm:grid">
-                  <div>
-                    <dt className="text-label uppercase text-muted">Ways in</dt>
-                    <dd className="text-lg font-bold tabular-nums">{f.triggers}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-label uppercase text-muted">Times used</dt>
-                    <dd className="text-lg font-bold tabular-nums">{f.totalRuns}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-label uppercase text-muted">Going now</dt>
-                    <dd className="text-lg font-bold tabular-nums">{f.activeRuns}</dd>
-                  </div>
-                </dl>
-                <p className="hidden text-[13px] text-muted sm:block">
-                  Edited {timeAgo(f.updatedAt)}
+                <p className="text-[13px] text-muted">
+                  {f.totalRuns === 0
+                    ? 'Not used yet'
+                    : `Used ${f.totalRuns.toLocaleString()} ${f.totalRuns === 1 ? 'time' : 'times'}`}
+                  {f.activeRuns ? ` · ${f.activeRuns} waiting on a reply` : ''} · edited{' '}
+                  {timeAgo(f.updatedAt)}
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
                   {live && (
@@ -246,10 +241,10 @@ export function Automations() {
                       {f.on ? 'On' : 'Off'}
                     </span>
                   )}
-                  <span className="relative z-10 ml-auto flex gap-2">
+                  <span className="relative z-10 ml-auto flex gap-4 text-[13px]">
                     <button
                       type="button"
-                      className="btn btn-sm"
+                      className="linkbtn"
                       disabled={busy !== undefined}
                       aria-label={`Duplicate ${f.name}`}
                       onClick={() => duplicate(f)}
@@ -258,7 +253,7 @@ export function Automations() {
                     </button>
                     <button
                       type="button"
-                      className="btn btn-sm border-danger text-danger"
+                      className="linkbtn text-danger"
                       disabled={busy !== undefined}
                       aria-label={`Delete ${f.name}`}
                       onClick={() => remove(f)}

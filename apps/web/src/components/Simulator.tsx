@@ -141,7 +141,7 @@ export function Simulator({ flowId, showState = true }: { flowId?: string; showS
               disabled={busy}
               onClick={() => act('/simulator/start', { flowId, version: 'draft' })}
             >
-              Run this draft
+              Try it from the start
             </button>
           )}
           <button
@@ -151,7 +151,7 @@ export function Simulator({ flowId, showState = true }: { flowId?: string; showS
             onClick={() => act('/simulator/fast-forward')}
             title="Fire pending delays and reply timeouts now"
           >
-            Skip waits
+            Skip the waiting
           </button>
           <button
             type="button"
@@ -161,7 +161,7 @@ export function Simulator({ flowId, showState = true }: { flowId?: string; showS
             onClick={() => act('/simulator/follows', { follows: !follows })}
             title="Whether this test contact follows you, for “follows you” checks"
           >
-            Follows you: {follows ? 'yes' : 'no'}
+            {follows ? 'I follow you' : 'I don’t follow you'}
           </button>
           <button
             type="button"
@@ -170,7 +170,7 @@ export function Simulator({ flowId, showState = true }: { flowId?: string; showS
             onClick={() => say('/simulator/story-mention')}
             title="Mention your account in a story, to test story mention triggers"
           >
-            Mention you in a story
+            Mention you in my story
           </button>
           <button
             type="button"
@@ -179,7 +179,7 @@ export function Simulator({ flowId, showState = true }: { flowId?: string; showS
             onClick={() => act('/simulator/reset')}
             title="Forget this test contact: messages, tags, fields and runs"
           >
-            Reset
+            Start over
           </button>
         </div>
 
@@ -190,9 +190,9 @@ export function Simulator({ flowId, showState = true }: { flowId?: string; showS
           {messages.length === 0 && (
             <p className="m-auto max-w-xs text-center text-[15px] text-muted">
               {flowId
-                ? 'Run this draft, or send a keyword like a follower would.'
-                : 'Send a keyword like a follower would.'}{' '}
-              Only live automations answer what you send.
+                ? 'You’re a pretend follower here. Tap “Try it from the start” to get this automation, edits included, or type what someone would send.'
+                : 'You’re a pretend follower here. Type what someone would send.'}{' '}
+              Only live automations answer what you type.
             </p>
           )}
           {messages.map((m, i) => (
@@ -206,7 +206,7 @@ export function Simulator({ flowId, showState = true }: { flowId?: string; showS
               {m.id === unanswered && (
                 <p className="text-center text-[13px] text-muted">
                   No live automation answers this.
-                  {flowId ? ' To try this one before it’s live, use Run this draft.' : ''}
+                  {flowId ? ' To try this one anyway, use “Try it from the start”.' : ''}
                 </p>
               )}
             </Fragment>

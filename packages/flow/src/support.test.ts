@@ -284,10 +284,13 @@ describe('triggerOverlap', () => {
     expect(triggerOverlap(keyword('GUIDE'), keyword('WORKSHOP'))).toBeUndefined();
     expect(triggerOverlap(t({ type: 'welcome' }), t({ type: 'welcome' }))).toBe('first messages');
     expect(triggerOverlap(t({ type: 'welcome' }), keyword('GUIDE'))).toBeUndefined();
-    expect(triggerOverlap(comment(['guide']), comment(['GUIDE'], ['1']))).toBe(
+    expect(triggerOverlap(comment(['guide'], ['1']), comment(['GUIDE'], ['1', '2']))).toBe(
       'comments with “guide”',
     );
     expect(triggerOverlap(comment([]), comment(['GUIDE']))).toBe('any comment');
+    // A trigger on particular posts takes those posts' comments ahead of an "any post" one.
+    expect(triggerOverlap(comment(['guide']), comment(['GUIDE'], ['1']))).toBeUndefined();
+    expect(triggerOverlap(comment(['JESUS']), comment([], ['1']))).toBeUndefined();
   });
 
   it('ignores triggers on different posts or channels', () => {
