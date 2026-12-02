@@ -3,6 +3,7 @@ import { and, asc, eq } from 'drizzle-orm';
 import { decryptSecret } from '../crypto';
 import type { Db, Tx } from '../db/client';
 import { instagramAccounts, metaApps } from '../db/schema';
+import type { Host } from './graph';
 
 // The workspace's Meta app (pasted in through the wizard) and its connected Instagram accounts.
 
@@ -69,4 +70,24 @@ export async function accountFor(db: Db, workspaceId: string, accountRef: string
     .orderBy(asc(instagramAccounts.connectedAt))
     .limit(1);
   return first;
+}
+
+/** The workspace's connected accounts that can still call Instagram, first connected first. */
+export async function connectedAccounts(db: Db, appSecret: string, workspaceId: string) {
+  const rows = await db
+    .select()
+    .from(instagramAccounts)
+    .where(
+      and(
+        eq(instagramAccounts.workspaceId, workspaceId),
+        eq(instagramAccounts.status, 'connected'),
+      ),
+    )
+    .orderBy(asc(instagramAccounts.connectedAt));
+  return rows.flatMap((a) => {
+    const token = decryptOptional(appSecret, a.accessTokenEnc);
+    return token
+      ? [{ ...a, token, host: (a.apiHost === 'facebook' ? 'facebook' : 'instagram') as Host }]
+      : [];
+  });
 }

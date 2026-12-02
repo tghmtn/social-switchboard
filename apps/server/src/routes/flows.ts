@@ -12,6 +12,8 @@ import { z } from 'zod';
 import type { RouteDeps } from '../app';
 import type { Db, Tx } from '../db/client';
 import { flows, flowVersions, instagramAccounts, runs, triggers } from '../db/schema';
+import { answerEarlier, earlierComments } from '../instagram/earlier';
+import { MetaError } from '../instagram/graph';
 import { postAccountsOf } from '../instagram/owners';
 import { accountNamer } from './accounts';
 import { notFound, requireWorkspace, who } from './guard';
@@ -449,6 +451,46 @@ export const flowRoutes =
         .returning();
       if (!trigger) throw notFound('Trigger');
       return { trigger };
+    });
+
+    /**
+     * People who commented before this comment trigger's automation was on, within Instagram's 7
+     * days for a private reply: how many (GET), and answering them like new comments (POST).
+     */
+    const earlier = async (workspaceId: string, id: string) => {
+      try {
+        const found = await earlierComments(db, config.appSecret, workspaceId, id);
+        if (!found) throw notFound('Trigger');
+        return found;
+      } catch (err) {
+        if (err instanceof MetaError) return { problem: err.friendly };
+        throw err;
+      }
+    };
+    app.get('/triggers/:id/earlier-comments', async (req) => {
+      const { workspace } = who(req);
+      const { id } = idParam.parse(req.params);
+      const found = await earlier(workspace.id, id);
+      if ('problem' in found && found.problem) return { problem: found.problem };
+      if (!('due' in found)) return { problem: 'Instagram didn’t answer.' };
+      return {
+        people: found.due.length,
+        more: found.more,
+        answered: found.answered,
+        tooOld: found.tooOld,
+        posts: found.posts,
+        /** A few of them, by @username. */
+        sample: found.due.flatMap((c) => (c.from.username ? [c.from.username] : [])).slice(0, 5),
+      };
+    });
+    app.post('/triggers/:id/earlier-comments', async (req, reply) => {
+      const { workspace } = who(req);
+      const { id } = idParam.parse(req.params);
+      const found = await earlier(workspace.id, id);
+      if ('problem' in found && found.problem)
+        return reply.code(409).send({ error: found.problem });
+      if (!('due' in found)) return reply.code(502).send({ error: 'Instagram didn’t answer.' });
+      return { queued: await answerEarlier(db, found.due), more: found.more };
     });
 
     app.delete('/triggers/:id', async (req, reply) => {

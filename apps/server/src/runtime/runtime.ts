@@ -305,19 +305,33 @@ export async function receiveComment(deps: RuntimeDeps, input: InboundComment) {
       })
       .where(eq(contacts.id, contactId))
       .returning({ pausedAt: contacts.automationPausedAt });
-    await tx.insert(messages).values({
-      workspaceId: input.workspaceId,
-      contactId,
-      channel: input.channel,
-      direction: 'in',
-      status: 'received',
-      content: {
-        kind: 'in',
-        text: input.text,
-        comment: { id: input.commentId, mediaId: input.mediaId },
-      },
-      externalId: input.commentId,
-    });
+    // A comment answered later (it came in before its automation was on) is already in the
+    // conversation: it isn't shown twice.
+    const [seen] = await tx
+      .select({ id: messages.id })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.contactId, contactId),
+          eq(messages.direction, 'in'),
+          eq(messages.externalId, input.commentId),
+        ),
+      )
+      .limit(1);
+    if (!seen)
+      await tx.insert(messages).values({
+        workspaceId: input.workspaceId,
+        contactId,
+        channel: input.channel,
+        direction: 'in',
+        status: 'received',
+        content: {
+          kind: 'in',
+          text: input.text,
+          comment: { id: input.commentId, mediaId: input.mediaId },
+        },
+        externalId: input.commentId,
+      });
     if (contact?.pausedAt) {
       await needsPerson(tx, contactId);
       return { contactId, triggered: false };

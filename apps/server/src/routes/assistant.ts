@@ -61,6 +61,7 @@ const READ_LABELS: Record<string, string> = {
   get_contact_history: 'Read a conversation',
   get_setup_guide: 'Read the setup guide',
   check_file_link: 'Checked a file link',
+  find_earlier_comments: 'Looked for earlier comments',
 };
 
 const PAGE_NAMES: [RegExp, string][] = [
@@ -454,14 +455,16 @@ export const assistantRoutes =
                 : b.name === 'update_flow'
                   ? `Change ${flowName(input)}${input.name ? `, renamed “${String(input.name)}”` : ''}`
                   : b.name === 'add_trigger'
-                    ? `Add a trigger to ${flowName(input)}`
+                    ? `Add what starts ${flowName(input)}`
                     : b.name === 'set_trigger_enabled'
-                      ? `Turn a trigger ${input.enabled ? 'on' : 'off'}`
-                      : b.name === 'publish_flow'
-                        ? `Publish ${flowName(input)}`
-                        : b.name === 'open_page'
-                          ? `Opened ${pageName(String(input.path ?? ''))}`
-                          : (READ_LABELS[b.name] ?? b.name);
+                      ? `Turn ${input.enabled ? 'on' : 'off'} what starts an automation`
+                      : b.name === 'answer_earlier_comments'
+                        ? `Send ${flowName(input)} to people who commented earlier`
+                        : b.name === 'publish_flow'
+                          ? `Publish ${flowName(input)}`
+                          : b.name === 'open_page'
+                            ? `Opened ${pageName(String(input.path ?? ''))}`
+                            : (READ_LABELS[b.name] ?? b.name);
             const detail =
               graph && Array.isArray(graph.nodes)
                 ? describeGraph(graph)
@@ -469,11 +472,15 @@ export const assistantRoutes =
                   ? [describeTrigger(input.config as Record<string, unknown>)]
                   : b.name === 'publish_flow'
                     ? ['Its triggers start answering real people.']
-                    : b.name === 'set_trigger_enabled' && triggerText.has(String(input.triggerId))
-                      ? [String(triggerText.get(String(input.triggerId)))]
-                      : b.name === 'find_contacts' && input.query
-                        ? [`“${String(input.query)}”`]
-                        : [];
+                    : b.name === 'answer_earlier_comments'
+                      ? [
+                          'Each gets the DM a new commenter gets. Up to 150 people, oldest comment first.',
+                        ]
+                      : b.name === 'set_trigger_enabled' && triggerText.has(String(input.triggerId))
+                        ? [String(triggerText.get(String(input.triggerId)))]
+                        : b.name === 'find_contacts' && input.query
+                          ? [`“${String(input.query)}”`]
+                          : [];
             const item: Extract<Item, { type: 'tool' }> = {
               type: 'tool',
               id: b.id,

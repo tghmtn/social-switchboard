@@ -203,6 +203,115 @@ function KeywordsRow({
   );
 }
 
+type Earlier = {
+  problem?: string;
+  people?: number;
+  more?: number;
+  answered?: number;
+  tooOld?: number;
+  sample?: string[];
+};
+
+/**
+ * People who commented before this trigger's automation was on: found on Instagram (it allows a
+ * private reply for 7 days after a comment) and sent the automation like new commenters.
+ */
+function EarlierComments({ triggerId }: { triggerId: string }) {
+  const [found, setFound] = useState<Earlier>();
+  const [state, setState] = useState<'idle' | 'looking' | 'sending' | 'sent'>('idle');
+  const [sent, setSent] = useState<{ queued: number; more: number }>();
+  const [error, setError] = useState<string>();
+  const path = `/triggers/${triggerId}/earlier-comments`;
+
+  async function look() {
+    setState('looking');
+    setError(undefined);
+    try {
+      setFound(await api<Earlier>(path));
+    } catch {
+      setError('Couldn’t look at the comments on Instagram. Try again in a minute.');
+    }
+    setState('idle');
+  }
+
+  async function send() {
+    const n = found?.people ?? 0;
+    if (!window.confirm(`Send this automation to ${n} ${n === 1 ? 'person' : 'people'} now?`))
+      return;
+    setState('sending');
+    setError(undefined);
+    try {
+      setSent(await api<{ queued: number; more: number }>(path, {}));
+      setState('sent');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.code : 'Couldn’t send it.');
+      setState('idle');
+    }
+  }
+
+  const people = found?.people ?? 0;
+  return (
+    <div className="grid gap-1.5 border-t-2 border-line pt-2 text-[13px]">
+      {state === 'sent' && sent ? (
+        <p>
+          Sending to {sent.queued} {sent.queued === 1 ? 'person' : 'people'} now. They go out over
+          the next few minutes, and show in the Inbox.
+          {sent.more > 0 && ` ${sent.more} more are left: look again once these are done.`}
+        </p>
+      ) : !found ? (
+        <p className="flex flex-wrap items-center gap-x-2">
+          <span className="text-muted">Comments from before it was on?</span>
+          <button
+            type="button"
+            className="linkbtn"
+            disabled={state === 'looking'}
+            onClick={() => void look()}
+          >
+            {state === 'looking' ? 'Looking…' : 'Find people who commented earlier'}
+          </button>
+        </p>
+      ) : found.problem ? (
+        <p className="text-muted">{found.problem}</p>
+      ) : people === 0 ? (
+        <p className="text-muted">
+          No one is waiting: everyone who commented in the last 7 days has been answered.
+          {found.tooOld
+            ? ` ${found.tooOld} commented earlier than that, too late for Instagram.`
+            : ''}
+        </p>
+      ) : (
+        <div className="grid gap-1.5">
+          <p>
+            <b>
+              {people}
+              {found.more ? `+${found.more}` : ''} {people === 1 ? 'person' : 'people'}
+            </b>{' '}
+            commented before this was on and haven’t had it yet
+            {found.sample?.length
+              ? ` (@${found.sample.join(', @')}${people > found.sample.length ? ', …' : ''})`
+              : ''}
+            .
+            {found.tooOld
+              ? ` ${found.tooOld} more commented over 7 days ago, too late for Instagram.`
+              : ''}
+          </p>
+          <button
+            type="button"
+            className="btn btn-sm w-fit"
+            disabled={state === 'sending'}
+            onClick={() => void send()}
+          >
+            {state === 'sending'
+              ? 'Sending…'
+              : `Send it to ${people === 1 ? 'them' : `these ${people}`}`}
+          </button>
+        </div>
+      )}
+      <FormError message={error} />
+    </div>
+  );
+}
+
 /** Asked of the post picker: posts or stories, what's picked now, and what to do with the choice. */
 type PostRequest = {
   kind: 'posts' | 'stories';
@@ -224,8 +333,14 @@ export function TriggersEditor({
 }) {
   // With more than one Instagram account, the picker shows one account's posts at a time.
   const settings = useApi<InstagramSettings>('/instagram/settings');
-  const igAccounts = (settings.data?.accounts ?? []).filter((a) => a.status === 'connected');
-  const [account, setAccount] = useState<string>();
+  const igAccounts = (settings.data?.accounts ?? [])
+    .filter((a) => a.status === 'connected')
+    .sort((a, b) => a.connectedAt.localeCompare(b.connectedAt));
+  const [chosenAccount, setAccount] = useState<string>();
+  const account = chosenAccount ?? igAccounts[0]?.igUserId;
+  // "Any post" means every account's posts, which isn't obvious with more than one.
+  const handles = igAccounts.map((a) => `@${a.username ?? a.igUserId}`).join(' and ');
+  const everyPost = igAccounts.length > 1 ? `Every post on ${handles}` : 'Every post';
   const posts = useRecentPosts('/instagram/media', true, account);
   const [platform, setPlatform] = useState<Platform>('instagram');
   const [type, setType] = useState<TriggerConfig['type']>('comment');
@@ -251,6 +366,7 @@ export function TriggersEditor({
     (o) => o.flowId !== flowId && o.enabled && o.flowPublished,
   );
   const [error, setError] = useState<string>();
+  const [changeError, setChangeError] = useState<string>();
   const [picked, setPicked] = useState<string[]>([]);
   const [pickedStories, setPickedStories] = useState<string[]>([]);
 
@@ -259,6 +375,17 @@ export function TriggersEditor({
     if (!TYPES_ON[p].includes(type)) setType(TYPES_ON[p][0] ?? 'keyword');
   }
   const [choosing, setChoosing] = useState<PostRequest>();
+
+  /** A change to a trigger, saved at once (it doesn't wait for Publish). */
+  async function change(path: string, body?: unknown) {
+    setChangeError(undefined);
+    try {
+      await api(path, body, body === undefined ? 'DELETE' : 'PATCH');
+      onChange();
+    } catch {
+      setChangeError('Couldn’t save that change. Check your connection and try again.');
+    }
+  }
 
   async function add(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -270,9 +397,12 @@ export function TriggersEditor({
       case 'keyword':
         config = { type, keywords: splitList(form.get('keywords'), /,/), match };
         break;
-      case 'ref':
-        config = { type, ref: String(form.get('ref') ?? '').trim() };
+      case 'ref': {
+        // A whole link pasted in: keep just its ref.
+        const raw = String(form.get('ref') ?? '').trim();
+        config = { type, ref: /[?&]ref=([^&#\s]+)/.exec(raw)?.[1] ?? raw };
         break;
+      }
       case 'comment':
         config = {
           type,
@@ -294,6 +424,16 @@ export function TriggersEditor({
       default:
         config = { type };
     }
+    if (
+      config.type === 'comment' &&
+      platform !== 'facebook' &&
+      config.mediaIds.length === 0 &&
+      config.keywords.length === 0 &&
+      !window.confirm(
+        `This answers every comment on every post${igAccounts.length > 1 ? ` of ${handles}` : ''}${platform === 'all' ? ', and on your Facebook Pages' : ''}. Add it anyway?`,
+      )
+    )
+      return;
     setError(undefined);
     try {
       await api('/triggers', { flowId, config, channels: channelsFor(platform) });
@@ -315,14 +455,16 @@ export function TriggersEditor({
       <h2 className="text-lg font-bold">What starts this automation</h2>
       {!published && (
         <p className="border-2 border-accent bg-surface px-3 py-2 text-[14px]">
-          Triggers only fire once the automation is published. Use “Run this draft” in the Test tab
+          Triggers only fire once the automation is published. Use “Run this draft” in Test chat
           before then.
         </p>
       )}
       <p className="text-[14px] text-muted">
-        Each trigger is one way into this automation, with its own keywords. An automation can have
-        several, like a comment trigger and a DM keyword trigger.
+        A trigger is what starts this automation, like a comment word on a post or a DM keyword. An
+        automation can have several.
+        {published && ' Changes to triggers take effect right away, without publishing.'}
       </p>
+      <FormError message={changeError} />
       <div className="grid gap-2">
         {triggers.length === 0 && <p className="text-[14px] text-muted">No triggers yet.</p>}
         {triggers.map((t) => {
@@ -338,17 +480,20 @@ export function TriggersEditor({
                 <Toggle
                   on={t.enabled}
                   label={`Turn ${t.enabled ? 'off' : 'on'} trigger ${triggerText(c)}`}
-                  onChange={async (on) => {
-                    await api(`/triggers/${t.id}`, { enabled: on }, 'PATCH');
-                    onChange();
-                  }}
+                  onChange={(on) => change(`/triggers/${t.id}`, { enabled: on })}
                 />
                 <button
                   type="button"
                   className="linkbtn text-[13px] text-danger"
-                  onClick={async () => {
-                    await api(`/triggers/${t.id}`, undefined, 'DELETE');
-                    onChange();
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        published
+                          ? `Remove “${triggerText(c)}”? It stops starting this automation right away.`
+                          : `Remove “${triggerText(c)}”?`,
+                      )
+                    )
+                      void change(`/triggers/${t.id}`);
                   }}
                 >
                   Remove
@@ -365,14 +510,11 @@ export function TriggersEditor({
                         id={`platform-${t.id}`}
                         className="input w-auto py-1 text-[14px]"
                         value={platformOf(t.channels)}
-                        onChange={async (e) => {
-                          await api(
-                            `/triggers/${t.id}`,
-                            { channels: channelsFor(e.target.value as Platform) },
-                            'PATCH',
-                          );
-                          onChange();
-                        }}
+                        onChange={(e) =>
+                          change(`/triggers/${t.id}`, {
+                            channels: channelsFor(e.target.value as Platform),
+                          })
+                        }
                       >
                         {platformsFor(c.type).map((p) => (
                           <option key={p} value={p}>
@@ -418,11 +560,21 @@ export function TriggersEditor({
                     </dd>
                   </>
                 )}
-                {c.type === 'comment' && (
+                {c.type === 'comment' && platformOf(t.channels) === 'facebook' && (
+                  <>
+                    <dt className="text-muted">Posts</dt>
+                    <dd className="text-[13px] text-muted">Every post on your Facebook Pages</dd>
+                  </>
+                )}
+                {c.type === 'comment' && platformOf(t.channels) !== 'facebook' && (
                   <>
                     <dt className="text-muted">Posts</dt>
                     <dd className="flex flex-wrap items-center gap-2">
-                      <PostStrip ids={c.mediaIds} posts={knownPosts} />
+                      <PostStrip
+                        ids={c.mediaIds}
+                        posts={knownPosts}
+                        every={`${everyPost}${t.channels?.length ? '' : ', and your Facebook Pages'}`}
+                      />
                       {posts.state !== 'not_connected' && (
                         <button
                           type="button"
@@ -459,14 +611,11 @@ export function TriggersEditor({
                       <button
                         type="button"
                         className="linkbtn"
-                        onClick={async () => {
-                          await api(
-                            `/triggers/${t.id}`,
-                            { config: { ...c, everyComment: !c.everyComment } },
-                            'PATCH',
-                          );
-                          onChange();
-                        }}
+                        onClick={() =>
+                          change(`/triggers/${t.id}`, {
+                            config: { ...c, everyComment: !c.everyComment },
+                          })
+                        }
                       >
                         {c.everyComment ? 'Answer once per person' : 'Answer every comment'}
                       </button>
@@ -490,6 +639,10 @@ export function TriggersEditor({
                   </>
                 )}
               </dl>
+              {c.type === 'comment' &&
+                published &&
+                t.enabled &&
+                platformOf(t.channels) !== 'facebook' && <EarlierComments triggerId={t.id} />}
               {t.enabled &&
                 others.flatMap((o) => {
                   const what = triggerOverlap(t, o);
@@ -536,7 +689,9 @@ export function TriggersEditor({
         </Select>
 
         {type === 'comment' && platform === 'facebook' && (
-          <p className="text-[13px] text-muted">Answers comments on any of the Page’s posts.</p>
+          <p className="text-[13px] text-muted">
+            Answers comments on any post of your Facebook Pages.
+          </p>
         )}
         {type === 'comment' && platform !== 'facebook' && (
           <fieldset className="grid gap-2">
@@ -548,7 +703,11 @@ export function TriggersEditor({
               </p>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
-                <PostStrip ids={picked} posts={knownPosts} />
+                <PostStrip
+                  ids={picked}
+                  posts={knownPosts}
+                  every={`${everyPost}${platform === 'all' ? ', and your Facebook Pages' : ''}`}
+                />
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -661,13 +820,13 @@ export function TriggersEditor({
             name="ref"
             required
             placeholder="spring-sale"
-            hint={
+            hint={`The word after ref= in your link, like ${
               platform === 'facebook'
                 ? 'm.me/yourpage?ref=spring-sale'
                 : platform === 'instagram'
-                  ? 'ig.me/m/you?ref=spring-sale'
+                  ? `ig.me/m/${igAccounts[0]?.username ?? 'you'}?ref=spring-sale`
                   : 'ig.me/m/you?ref=spring-sale or m.me/yourpage?ref=spring-sale'
-            }
+            }. Pasting the whole link works too.`}
           />
         )}
         <button type="submit" className="btn w-fit">
@@ -680,7 +839,7 @@ export function TriggersEditor({
         request={choosing}
         posts={choosing?.kind === 'stories' ? stories : posts}
         accounts={igAccounts}
-        account={account ?? igAccounts[0]?.igUserId}
+        account={account}
         onAccount={setAccount}
         onClose={() => setChoosing(undefined)}
       />
@@ -747,7 +906,13 @@ function useRecentPosts(
     setLoadingMore(false);
   }
 
-  return { items, seen, after, state, error, loadingMore, loadMore };
+  /** A post found some other way (a pasted link), so its thumbnail shows. */
+  const remember = useCallback(
+    (post: InstagramMedia) => setSeen((prev) => [...prev.filter((p) => p.id !== post.id), post]),
+    [],
+  );
+
+  return { items, seen, after, state, error, loadingMore, loadMore, remember };
 }
 
 type RecentPosts = ReturnType<typeof useRecentPosts>;
@@ -841,10 +1006,48 @@ function PostDialog({
 }) {
   const [selected, setSelected] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
+  const [link, setLink] = useState('');
+  const [linkNote, setLinkNote] = useState<{ ok: boolean; text: string }>();
+  const [finding, setFinding] = useState(false);
   const stories = request?.kind === 'stories';
   useEffect(() => {
-    if (request) setSelected(request.selected);
+    if (request) {
+      setSelected(request.selected);
+      setLink('');
+      setLinkNote(undefined);
+    }
   }, [request]);
+
+  /** A pasted post or reel link: found on whichever account it's on, and picked. */
+  async function findLink(e: FormEvent) {
+    e.preventDefault();
+    if (!link.trim()) return;
+    setFinding(true);
+    setLinkNote(undefined);
+    try {
+      const found = await api<{
+        post: InstagramMedia;
+        account: { igUserId: string; username: string | null };
+      }>(`/instagram/media/find?${new URLSearchParams({ link: link.trim() })}`);
+      posts.remember(found.post);
+      setSelected((s) => (s.includes(found.post.id) ? s : [...s, found.post.id]));
+      if (accounts.length > 1) onAccount(found.account.igUserId);
+      setLink('');
+      setLinkNote({
+        ok: true,
+        text: `Picked the ${postKind(found.post)} from ${postDate(found.post)} on @${found.account.username ?? found.account.igUserId}.`,
+      });
+    } catch (err) {
+      setLinkNote({
+        ok: false,
+        text:
+          err instanceof ApiError && err.status !== 409 && !err.code.startsWith('http_')
+            ? err.code
+            : 'Couldn’t find that post.',
+      });
+    }
+    setFinding(false);
+  }
   const toggle = (id: string) =>
     setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
 
@@ -870,6 +1073,31 @@ function PostDialog({
             ? 'Pick the stories this trigger watches. Instagram only shows stories from the last 24 hours, and a picked story stops getting replies once it ends. Pick none to answer replies to every story, including new ones.'
             : 'Pick the posts this trigger watches. Pick none to watch every post, including new ones.'}
         </p>
+        {!stories && (
+          <form onSubmit={findLink} className="grid gap-1">
+            <label htmlFor="post-link" className="text-[13px] font-bold">
+              Have the link? Paste it here
+            </label>
+            <div className="flex gap-2">
+              <input
+                id="post-link"
+                className="input min-w-0 flex-1"
+                value={link}
+                onChange={(e) => setLink(e.target.value)}
+                placeholder="https://www.instagram.com/reel/…"
+                inputMode="url"
+              />
+              <button type="submit" className="btn btn-sm" disabled={finding}>
+                {finding ? 'Finding…' : 'Find'}
+              </button>
+            </div>
+            {linkNote && (
+              <p className={`text-[13px] ${linkNote.ok ? 'text-muted' : 'font-bold text-danger'}`}>
+                {linkNote.text}
+              </p>
+            )}
+          </form>
+        )}
         {accounts.length > 1 && (
           <fieldset className="flex flex-wrap gap-2">
             <legend className="sr-only">Account</legend>

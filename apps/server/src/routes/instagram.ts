@@ -11,7 +11,13 @@ import { instagramAccounts, messages, metaApps, webhookEvents } from '../db/sche
 import { processWebhookEvents } from '../instagram/events';
 import * as graph from '../instagram/graph';
 import { postAccountsOf } from '../instagram/owners';
-import { accountFor, decryptOptional, metaAppFor, metaSecrets } from '../instagram/settings';
+import {
+  accountFor,
+  connectedAccounts,
+  decryptOptional,
+  metaAppFor,
+  metaSecrets,
+} from '../instagram/settings';
 import { parseSignedRequestAny } from '../meta';
 import { notFound, requireAdmin, requireWorkspace, who } from './guard';
 
@@ -623,6 +629,55 @@ export const instagramRoutes =
           error: err instanceof graph.MetaError ? err.friendly : 'Instagram didn’t answer.',
         });
       }
+    });
+
+    /**
+     * A post from its link (instagram.com/p/… or /reel/…), on whichever connected account it's
+     * on, looking back over each account's last 300 posts.
+     */
+    app.get('/instagram/media/find', async (req, reply) => {
+      const { workspace } = who(req);
+      const { link } = z.object({ link: z.string().trim().min(1).max(2000) }).parse(req.query);
+      const code = graph.postCode(link);
+      if (!code)
+        return reply
+          .code(400)
+          .send({
+            error: 'That isn’t an Instagram post or reel link (instagram.com/p/… or /reel/…).',
+          });
+      const accounts = await connectedAccounts(db, config.appSecret, workspace.id);
+      if (accounts.length === 0) return reply.code(409).send({ error: 'not_connected' });
+      try {
+        for (const account of accounts) {
+          let after: string | undefined;
+          for (let page = 0; page < 6; page++) {
+            const found = await graph.recentMedia(
+              account.token,
+              account.host,
+              account.igUserId,
+              after,
+              50,
+            );
+            const post = found.media.find(
+              (m) => m.permalink && graph.postCode(m.permalink) === code,
+            );
+            if (post)
+              return {
+                post: postSummary(post),
+                account: { igUserId: account.igUserId, username: account.username },
+              };
+            after = found.after;
+            if (!after) break;
+          }
+        }
+      } catch (err) {
+        return reply.code(502).send({
+          error: err instanceof graph.MetaError ? err.friendly : 'Instagram didn’t answer.',
+        });
+      }
+      return reply.code(404).send({
+        error: `That post isn’t on ${accounts.map((a) => `@${a.username ?? a.igUserId}`).join(' or ')}, or it’s older than their last 300 posts.`,
+      });
     });
 
     /** Stories from the last 24 hours, for picking which one a story reply trigger watches. */

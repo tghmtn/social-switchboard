@@ -677,3 +677,37 @@ export async function recentMedia(
   }>(await http(url, { headers: bearer(token) }));
   return { media: data.data, after: data.paging?.next ? data.paging.cursors?.after : undefined };
 }
+
+export type MediaComment = {
+  id: string;
+  text?: string;
+  timestamp?: string;
+  from?: { id?: string; username?: string };
+  username?: string;
+};
+
+/** A post's comments, newest first, a page at a time (replies under comments aren't included). */
+export async function mediaComments(
+  token: string,
+  host: Host,
+  mediaId: string,
+  after?: string,
+): Promise<{ comments: MediaComment[]; after?: string }> {
+  const url = new URL(`${base(host)}/${encodeURIComponent(mediaId)}/comments`);
+  url.searchParams.set('fields', 'id,text,timestamp,from,username');
+  url.searchParams.set('limit', '50');
+  if (after) url.searchParams.set('after', after);
+  const data = await call<{
+    data: MediaComment[];
+    paging?: { next?: string; cursors?: { after?: string } };
+  }>(await http(url, { headers: bearer(token) }));
+  return {
+    comments: data.data,
+    after: data.paging?.next ? data.paging.cursors?.after : undefined,
+  };
+}
+
+/** The code in a post or reel link (instagram.com/p/CODE, /reel/CODE, /<user>/p/CODE). */
+export function postCode(link: string) {
+  return /instagram\.com\/(?:[\w.]+\/)?(?:p|reels?|tv)\/([A-Za-z0-9_-]{5,})/.exec(link)?.[1];
+}

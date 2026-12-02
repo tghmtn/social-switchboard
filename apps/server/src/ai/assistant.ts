@@ -78,7 +78,7 @@ export const TOOLS: Tool[] = [
   {
     name: 'list_posts',
     description:
-      'Recent Instagram posts (id, account, caption, kind, date, link), newest first, for comment triggers on specific posts. Every connected account unless `account` names one.',
+      'Recent Instagram posts (id, account, caption, kind, date, link), newest first, for comment triggers on specific posts. Every connected account unless `account` names one. When the person pastes a post or reel link, pass it as `link` to get that exact post, however old, on whichever account it is.',
     input_schema: {
       type: 'object',
       properties: {
@@ -86,7 +86,22 @@ export const TOOLS: Tool[] = [
           type: 'string',
           description: 'Optional: just this account’s posts, by @username',
         },
+        link: {
+          type: 'string',
+          description:
+            'Optional: a post or reel link the person pasted (instagram.com/p/… or /reel/…)',
+        },
       },
+    },
+  },
+  {
+    name: 'find_earlier_comments',
+    description:
+      'For a live comment trigger: how many people commented before it was on (or while it was off) and have not been answered, within the 7 days Instagram allows a private reply. Read only.',
+    input_schema: {
+      type: 'object',
+      properties: { triggerId: id('The comment trigger id (from get_flow)') },
+      required: ['triggerId'],
     },
   },
   {
@@ -209,6 +224,19 @@ export const TOOLS: Tool[] = [
     },
   },
   {
+    name: 'answer_earlier_comments',
+    description:
+      'Proposes sending a live comment trigger’s automation to the people find_earlier_comments found, as if they had just commented (private reply, plus any public reply). Up to 150 people a go. The person approves it first.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        flowId: id('The automation the trigger belongs to'),
+        triggerId: id('The comment trigger id'),
+      },
+      required: ['flowId', 'triggerId'],
+    },
+  },
+  {
     name: 'publish_flow',
     description:
       'Proposes publishing a flow, so its triggers start answering real people. The person approves it first.',
@@ -225,6 +253,7 @@ export const CHANGING_TOOLS = new Set([
   'update_flow',
   'add_trigger',
   'set_trigger_enabled',
+  'answer_earlier_comments',
   'publish_flow',
 ]);
 /** Waits for the person's answer. */
@@ -240,7 +269,12 @@ export const PAGE_PATH =
 const inputs = {
   get_flow: z.object({ flowId: z.string().min(1) }),
   find_contacts: z.object({ query: z.string().max(200) }),
-  list_posts: z.object({ account: z.string().max(100).optional() }),
+  list_posts: z.object({
+    account: z.string().max(100).optional(),
+    link: z.string().max(2000).optional(),
+  }),
+  find_earlier_comments: z.object({ triggerId: z.string().min(1) }),
+  answer_earlier_comments: z.object({ flowId: z.string().min(1), triggerId: z.string().min(1) }),
   get_contact_history: z.object({ contactId: z.string().min(1) }),
   check_file_link: z.object({ url: z.string().min(1).max(2000) }),
   open_page: z.object({ path: z.string().regex(PAGE_PATH) }),
@@ -375,7 +409,7 @@ export function describeTrigger(c: Record<string, unknown>): string {
   switch (c.type) {
     case 'comment': {
       const posts = (c.mediaIds as string[] | undefined)?.length ?? 0;
-      return `When someone comments ${words === 'any message' ? 'anything' : words} on ${posts ? `${posts} post${posts === 1 ? '' : 's'}` : 'any post'}`;
+      return `When someone comments ${words === 'any message' ? 'anything' : words} on ${posts ? `${posts} post${posts === 1 ? '' : 's'}` : 'any post, on every connected account'}`;
     }
     case 'keyword':
       return `When someone DMs ${words}`;
@@ -488,6 +522,30 @@ async function runTool(
     case 'list_posts': {
       const input = parse(inputs.list_posts);
       if (!input) return badInput;
+      if (input.link) {
+        const r = await api(
+          'GET',
+          `/api/instagram/media/find?${new URLSearchParams({ link: input.link })}`,
+        );
+        if (r.status !== 200) return err(failed(r));
+        const { post: m, account: a } = r.body as {
+          post: Record<string, unknown>;
+          account: { username: string | null; igUserId: string };
+        };
+        return ok(
+          [
+            {
+              id: m.id,
+              account: `@${a.username ?? a.igUserId}`,
+              caption: short(m.caption, 120),
+              kind: m.kind,
+              date: m.timestamp,
+              link: m.permalink,
+            },
+          ],
+          'Found the post',
+        );
+      }
       const ig = await api('GET', '/api/instagram/settings');
       if (ig.status !== 200) return err(failed(ig));
       const wanted = input.account?.replace(/^@/, '').toLowerCase();
@@ -656,6 +714,30 @@ async function runTool(
       });
       return r.status < 300
         ? ok({ enabled: input.enabled }, `Turned a trigger ${input.enabled ? 'on' : 'off'}`)
+        : err(failed(r));
+    }
+    case 'find_earlier_comments': {
+      const input = parse(inputs.find_earlier_comments);
+      if (!input) return badInput;
+      const r = await api(
+        'GET',
+        `/api/triggers/${encodeURIComponent(input.triggerId)}/earlier-comments`,
+      );
+      return r.status === 200 ? ok(r.body, 'Looked for earlier comments') : err(failed(r));
+    }
+    case 'answer_earlier_comments': {
+      const input = parse(inputs.answer_earlier_comments);
+      if (!input) return badInput;
+      const r = await api(
+        'POST',
+        `/api/triggers/${encodeURIComponent(input.triggerId)}/earlier-comments`,
+        {},
+      );
+      return r.status < 300
+        ? ok(
+            r.body,
+            `Sent the automation to ${(r.body as { queued: number }).queued} earlier commenters`,
+          )
         : err(failed(r));
     }
     case 'publish_flow': {

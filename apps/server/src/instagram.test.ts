@@ -310,6 +310,8 @@ describe.skipIf(!databaseUrl)('Instagram end to end (fake Meta)', () => {
   let messagesOff = false;
   /** Sends Meta turns away for its rate limit, before letting them through again. */
   let rateLimitedSends = 0;
+  /** The comments already on post m1, as Instagram lists them (newest first). */
+  let postComments: object[] = [];
   let setups = 0;
   /** Ids Instagram gives our next sends (otherwise made up). */
   let nextMids: string[] = [];
@@ -375,6 +377,19 @@ describe.skipIf(!databaseUrl)('Instagram end to end (fake Meta)', () => {
               paging: { cursors: { after: 'c1' }, next: 'https://graph.facebook.com/next' },
             });
     }
+    if (path === '/me/media')
+      return json({
+        data: [
+          {
+            id: 'm1',
+            media_type: 'VIDEO',
+            media_product_type: 'REELS',
+            permalink: 'https://www.instagram.com/reel/ABCDE1/',
+            timestamp: new Date().toISOString(),
+          },
+        ],
+      });
+    if (path === '/m1/comments') return json({ data: postComments });
     if (path === `/${IG_ID}/conversations`) {
       const n = Number(url.searchParams.get('after') ?? 0);
       return json({
@@ -488,6 +503,7 @@ describe.skipIf(!databaseUrl)('Instagram end to end (fake Meta)', () => {
     targetsEmpty = false;
     messagesOff = false;
     rateLimitedSends = 0;
+    postComments = [];
     hold = Promise.resolve();
     nextMids = [];
     history = [];
@@ -906,6 +922,74 @@ describe.skipIf(!databaseUrl)('Instagram end to end (fake Meta)', () => {
     await webhook(comment('c5', 'tagger'));
     await settled();
     expect(answered().sort()).toEqual(['messages', 'replies']);
+  });
+
+  it('finds a post by its link, and answers people who commented before', async () => {
+    await connect();
+    const found = await call<{ post: { id: string } }>(
+      'GET',
+      `/api/instagram/media/find?link=${encodeURIComponent('https://www.instagram.com/reel/ABCDE1/?igsh=xyz')}`,
+    );
+    expect(found.body.post.id).toBe('m1');
+    const notAPost = await call('GET', '/api/instagram/media/find?link=hello');
+    expect(notAPost.status).toBe(400);
+
+    const { body } = await call<{ flow: { id: string } }>('POST', '/api/flows', {
+      name: 'Guide',
+      starter: 'blank',
+    });
+    await call('PUT', `/api/flows/${body.flow.id}/draft`, {
+      graph: {
+        nodes: [
+          { id: 'start', type: 'start' },
+          { id: 'a', type: 'message', data: { parts: [{ type: 'text', text: 'Here it is!' }] } },
+        ],
+        edges: [{ id: 'e1', source: 'start', sourceHandle: 'next', target: 'a' }],
+      },
+    });
+    const { body: made } = await call<{ trigger: { id: string } }>('POST', '/api/triggers', {
+      flowId: body.flow.id,
+      config: { type: 'comment', keywords: ['GUIDE'], mediaIds: ['m1'] },
+    });
+    const path = `/api/triggers/${made.trigger.id}/earlier-comments`;
+    // A draft has nothing to send yet.
+    const draft = await call<{ problem?: string }>('GET', path);
+    expect(draft.body.problem).toContain('Publish');
+    await call('POST', `/api/flows/${body.flow.id}/publish`, {});
+
+    const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+    postComments = [
+      {
+        id: 'k2',
+        text: 'GUIDE please',
+        timestamp: ago(3600e3),
+        from: { id: 'fan-k', username: 'kay' },
+      },
+      { id: 'k1', text: 'guide', timestamp: ago(7200e3), from: { id: 'fan-k', username: 'kay' } },
+      { id: 'x1', text: 'love this', timestamp: ago(3600e3), from: { id: 'fan-x', username: 'x' } },
+      { id: 'mine', text: 'GUIDE', timestamp: ago(60e3), from: { id: IG_ID } },
+      {
+        id: 'old',
+        text: 'GUIDE',
+        timestamp: ago(8 * 86400e3),
+        from: { id: 'fan-o', username: 'o' },
+      },
+    ];
+    type Found = { people: number; answered: number; tooOld: number; sample: string[] };
+    const before = await call<Found>('GET', path);
+    expect(before.body).toMatchObject({ people: 1, answered: 0, tooOld: 1, sample: ['kay'] });
+
+    calls = [];
+    const sent = await call<{ queued: number }>('POST', path, {});
+    expect(sent.body.queued).toBe(1);
+    await settled();
+    // Their latest comment gets the private reply, once.
+    const replies = calls.filter((c) => c.url.pathname.endsWith('/messages'));
+    expect(replies.map((c) => (c.body as { recipient: unknown }).recipient)).toEqual([
+      { comment_id: 'k2' },
+    ]);
+    const after = await call<Found>('GET', path);
+    expect(after.body).toMatchObject({ people: 0, answered: 2 });
   });
 
   it('tells a real PDF link from a page that shows one', async () => {
