@@ -65,8 +65,14 @@ const accountsOn = (all: AccountRef[], p: Platform) =>
 
 /** A trigger in a few plain words, for the Start step and the automations list. */
 export function triggerText(c: TriggerConfig): string {
+  // A long list reads as its first two and a count.
   const words = (keywords: string[], none: string) =>
-    keywords.length ? keywords.map((k) => `“${k}”`).join(' or ') : none;
+    keywords.length === 0
+      ? none
+      : `${keywords
+          .slice(0, 2)
+          .map((k) => `“${k}”`)
+          .join(' or ')}${keywords.length > 2 ? ` and ${keywords.length - 2} more` : ''}`;
   switch (c.type) {
     case 'keyword':
       return `DM ${words(c.keywords, 'anything')}`;

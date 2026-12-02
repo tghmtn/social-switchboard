@@ -180,7 +180,7 @@ export function Automations() {
                   )}
                 </div>
               )}
-              <div className="grid min-w-0 flex-1 gap-2 sm:gap-3">
+              <div className="grid min-w-0 flex-1 content-start gap-2 sm:gap-3">
                 <div className="flex items-start justify-between gap-3">
                   <h2 className="min-w-0 text-[17px] font-bold break-words sm:text-lg">
                     <Link
@@ -205,7 +205,7 @@ export function Automations() {
                   </span>
                 </div>
                 {accounts.length > 0 && (
-                  <p className="flex flex-wrap gap-1.5">
+                  <p className="flex flex-wrap items-start gap-1.5">
                     {f.accounts.length ? (
                       f.accounts.map((id) => {
                         const a = byId.get(id);
