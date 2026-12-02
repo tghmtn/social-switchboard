@@ -721,10 +721,19 @@ export async function wakeDue(deps: RuntimeDeps, limit = 50) {
 }
 
 /** Sends queued messages. Also used by the worker to retry anything left queued by a crash. */
+/** A send Meta turned away for its rate limit tries again this much later, up to this many times. */
+const RETRY_WAIT_MS = 20 * 60_000;
+const MAX_ATTEMPTS = 12;
+
 export async function deliver(deps: RuntimeDeps, ids: string[]) {
+  // Accounts Meta just rate-limited: the rest of this batch for them waits too, rather than
+  // asking again straight away.
+  const limited = new Map<string, { retryAt: Date; error: string }>();
   for (const id of ids) {
     const [m] = await deps.db.select().from(messages).where(eq(messages.id, id));
     if (m?.status !== 'queued' || m.content.kind !== 'out') continue;
+    const now = deps.now?.() ?? new Date();
+    if (m.retryAt && m.retryAt > now) continue;
     const [identity] = await deps.db
       .select({
         externalId: contactIdentities.externalId,
@@ -738,6 +747,12 @@ export async function deliver(deps: RuntimeDeps, ids: string[]) {
       // id, and only the Messenger id can be messaged.
       .orderBy(desc(contactIdentities.createdAt))
       .limit(1);
+    const account = `${m.channel}:${identity?.accountRef ?? ''}`;
+    const waiting = limited.get(account);
+    if (waiting) {
+      await deps.db.update(messages).set(waiting).where(eq(messages.id, id));
+      continue;
+    }
     const adapter = deps.channels.get(m.channel);
     let result: SendResult;
     if (!adapter) result = { status: 'failed', error: `No "${m.channel}" channel is connected.` };
@@ -759,6 +774,23 @@ export async function deliver(deps: RuntimeDeps, ids: string[]) {
           error: err instanceof Error ? err.message : String(err),
         }));
     }
+    const attempts = m.attempts + 1;
+    if (result.status === 'failed' && result.retryable) {
+      if (attempts < MAX_ATTEMPTS) {
+        // Still queued: it goes out once the limit has passed.
+        const wait = { retryAt: new Date(now.getTime() + RETRY_WAIT_MS), error: result.error };
+        limited.set(account, wait);
+        await deps.db
+          .update(messages)
+          .set({ ...wait, attempts })
+          .where(eq(messages.id, id));
+        continue;
+      }
+      result = {
+        status: 'failed',
+        error: 'Meta’s hourly limit kept turning this away for hours, so it wasn’t sent.',
+      };
+    }
     await deps.db
       .update(messages)
       .set({
@@ -766,17 +798,28 @@ export async function deliver(deps: RuntimeDeps, ids: string[]) {
         error: 'error' in result ? result.error : null,
         sentAt: result.status === 'sent' ? new Date() : null,
         externalId: result.status === 'sent' ? (result.externalId ?? null) : null,
+        retryAt: null,
+        attempts,
       })
       .where(eq(messages.id, id));
   }
 }
 
 export async function deliverStale(deps: RuntimeDeps, olderThanMs = 30_000) {
-  const before = new Date((deps.now?.() ?? new Date()).getTime() - olderThanMs);
+  const now = deps.now?.() ?? new Date();
+  const before = new Date(now.getTime() - olderThanMs);
   const stale = await deps.db
     .select({ id: messages.id })
     .from(messages)
-    .where(and(eq(messages.status, 'queued'), lte(messages.createdAt, before)))
+    .where(
+      and(
+        eq(messages.status, 'queued'),
+        lte(messages.createdAt, before),
+        or(isNull(messages.retryAt), lte(messages.retryAt, now)),
+      ),
+    )
+    // In the order they were written, so a conversation's messages keep theirs.
+    .orderBy(asc(messages.seq))
     .limit(100);
   await deliver(
     deps,

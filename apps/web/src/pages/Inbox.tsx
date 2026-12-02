@@ -884,8 +884,13 @@ function Bubble({ m }: { m: InboxDetail['messages'][number] }) {
       <p className={`text-[12px] text-muted ${mine ? 'text-right' : ''}`}>
         {mine ? `${m.by} · ` : ''}
         {clock(m.at)}
-        {m.status === 'queued' && ' · sending…'}
+        {m.status === 'queued' && !m.retryAt && ' · sending…'}
       </p>
+      {m.status === 'queued' && m.retryAt && (
+        <p className={`text-[12px] font-bold text-muted ${mine ? 'text-right' : ''}`}>
+          Waiting: {m.error} Next try {clock(m.retryAt)}.
+        </p>
+      )}
       {(m.status === 'failed' || m.status === 'blocked') && (
         <p className={`text-[12px] font-bold text-danger ${mine ? 'text-right' : ''}`}>
           Not sent: {m.error}

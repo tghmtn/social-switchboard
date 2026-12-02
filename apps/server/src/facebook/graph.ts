@@ -253,7 +253,7 @@ export function facebookFriendly(err: MetaError) {
   if (err.subcode === 2018109) return 'Another app owns this conversation (Page inbox settings).';
   if (err.code === 200 || err.code === 230)
     return 'The Page hasn’t allowed this app to message for it. Reconnect it and allow messaging.';
-  if (err.code === 4 || err.code === 17 || err.code === 32 || err.code === 613)
-    return 'Facebook rate limit reached; it will retry later.';
+  if (err.rateLimited)
+    return 'Facebook’s hourly limit on messages from apps was reached, so it waits and tries again.';
   return err.message;
 }

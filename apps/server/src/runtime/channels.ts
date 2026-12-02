@@ -2,7 +2,8 @@ import type { OutboundContent } from '../db/schema';
 
 export type SendResult =
   | { status: 'sent'; externalId?: string }
-  | { status: 'failed' | 'blocked'; error: string };
+  /** `retryable`: turned away for now (a rate limit) before anything went out; worth another try. */
+  | { status: 'failed' | 'blocked'; error: string; retryable?: boolean };
 
 /**
  * A messaging channel. Phase 2 adds Instagram, which will also enforce the 24-hour window and

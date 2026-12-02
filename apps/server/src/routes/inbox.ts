@@ -340,6 +340,8 @@ export const inboxRoutes =
             direction: m.direction,
             status: m.status,
             error: m.error,
+            /** Waiting out Meta's rate limit: when it tries again. */
+            retryAt: m.status === 'queued' ? m.retryAt : null,
             at: m.createdAt,
             content: m.content,
             by:

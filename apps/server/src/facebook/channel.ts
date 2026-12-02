@@ -134,6 +134,8 @@ export function facebookChannel(db: Db, appSecret: string): ChannelAdapter {
             'The Facebook connection needs to be redone (its key changed). Reconnect on the Channels page.',
         };
 
+      // Once part of it went out, trying the whole thing again would send that part twice.
+      let sentAny = false;
       try {
         if (content.publicReplyTo) {
           const text = content.message.parts.find((p) => p.type === 'text');
@@ -185,6 +187,7 @@ export function facebookChannel(db: Db, appSecret: string): ChannelAdapter {
           pdfs,
         )) {
           const res = await sendPageMessage(page.pageId, token, recipient, message);
+          sentAny = true;
           if (res.message_id) await rememberSent(db, target.workspaceId, res.message_id);
           // A comment's commenter and their Messenger self have different ids: link them, so
           // their reply in Messenger continues this contact's conversation.
@@ -209,7 +212,11 @@ export function facebookChannel(db: Db, appSecret: string): ChannelAdapter {
               .update(facebookPages)
               .set({ status: 'error', statusDetail: facebookFriendly(err), updatedAt: new Date() })
               .where(eq(facebookPages.id, page.id));
-          return { status: 'failed', error: facebookFriendly(err) };
+          return {
+            status: 'failed',
+            error: facebookFriendly(err),
+            retryable: err.rateLimited && !sentAny,
+          };
         }
         throw err;
       }

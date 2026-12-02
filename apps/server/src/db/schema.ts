@@ -557,6 +557,9 @@ export const messages = pgTable(
     externalId: text('external_id'),
     createdAt: createdAt(),
     sentAt: timestamp('sent_at', { withTimezone: true }),
+    /** A send Meta turned away for its rate limit waits until then; `attempts` counts the tries. */
+    retryAt: timestamp('retry_at', { withTimezone: true }),
+    attempts: integer('attempts').notNull().default(0),
   },
   (t) => [
     index('messages_contact_idx').on(t.contactId, t.seq),

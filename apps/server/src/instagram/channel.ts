@@ -2,6 +2,7 @@ import type { OutboundMessage } from '@social-switchboard/flow';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import type { Db } from '../db/client';
 import { instagramAccounts, messages, type OutboundContent } from '../db/schema';
+import { log } from '../log';
 import type { ChannelAdapter, SendResult } from '../runtime/channels';
 import { type Host, isPdfUrl, MESSAGES_OFF, MetaError, replyToComment, sendMessage } from './graph';
 import { accountFor, decryptOptional } from './settings';
@@ -118,6 +119,8 @@ export function instagramChannel(db: Db, appSecret: string): ChannelAdapter {
         };
 
       const host: Host = account.apiHost === 'facebook' ? 'facebook' : 'instagram';
+      // Once part of it went out, trying the whole thing again would send that part twice.
+      let sentAny = false;
       try {
         // A public reply under the comment.
         if (content.publicReplyTo) {
@@ -173,6 +176,7 @@ export function instagramChannel(db: Db, appSecret: string): ChannelAdapter {
           pdfs,
         )) {
           const res = await sendMessage(account.igUserId, token, recipient, message, host);
+          sentAny = true;
           // Saved before anything else, so its echo is recognized as ours, not a person's.
           if (res.message_id) await rememberSent(db, target.workspaceId, res.message_id);
           lastId = res.message_id ?? lastId;
@@ -197,7 +201,14 @@ export function instagramChannel(db: Db, appSecret: string): ChannelAdapter {
               .set({ statusDetail: MESSAGES_OFF, updatedAt: new Date() })
               .where(eq(instagramAccounts.id, account.id));
           }
-          return { status: 'failed', error: err.friendly };
+          // Which of Meta's limits it was, for working out how fast is too fast.
+          if (err.rateLimited)
+            log('instagram rate limited', { code: err.code, subcode: err.subcode, sentAny });
+          return {
+            status: 'failed',
+            error: err.friendly,
+            retryable: err.rateLimited && !sentAny,
+          };
         }
         throw err;
       }

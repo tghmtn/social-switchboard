@@ -13,6 +13,8 @@ import { importHistory } from './instagram/history';
 import { resumeDue, setEchoGraceMs, TAKEOVER_PAUSE } from './instagram/takeover';
 import { refreshExpiringTokens } from './instagram/tokens';
 import { signRequest } from './meta';
+import { allChannels } from './runtime/registry';
+import { deliverStale } from './runtime/runtime';
 
 // The whole Instagram path against a fake Meta: settings, webhook verification, login, signed
 // deliveries, comment → private reply → quick reply → DM, and token upkeep.
@@ -306,6 +308,8 @@ describe.skipIf(!databaseUrl)('Instagram end to end (fake Meta)', () => {
   let assignedEmpty = false;
   let targetsEmpty = false;
   let messagesOff = false;
+  /** Sends Meta turns away for its rate limit, before letting them through again. */
+  let rateLimitedSends = 0;
   let setups = 0;
   /** Ids Instagram gives our next sends (otherwise made up). */
   let nextMids: string[] = [];
@@ -394,6 +398,13 @@ describe.skipIf(!databaseUrl)('Instagram end to end (fake Meta)', () => {
       return json({ user_id: IG_ID, username: 'tgtest', account_type: 'MEDIA_CREATOR' });
     if (path.endsWith('/subscribed_apps')) return json({ success: true });
     if (path.endsWith('/messages')) await hold;
+    if (path.endsWith('/messages') && rateLimitedSends > 0) {
+      rateLimitedSends--;
+      return json(
+        { error: { message: 'Application request limit reached', code: 4, is_transient: true } },
+        400,
+      );
+    }
     if (path.endsWith('/messages'))
       return messagesOff
         ? json(
@@ -476,6 +487,7 @@ describe.skipIf(!databaseUrl)('Instagram end to end (fake Meta)', () => {
     assignedEmpty = false;
     targetsEmpty = false;
     messagesOff = false;
+    rateLimitedSends = 0;
     hold = Promise.resolve();
     nextMids = [];
     history = [];
@@ -809,6 +821,31 @@ describe.skipIf(!databaseUrl)('Instagram end to end (fake Meta)', () => {
     await settled();
     const cleared = await call<Status>('GET', '/api/instagram/settings');
     expect(cleared.body.accounts[0]?.statusDetail).toBeNull();
+
+    // Meta's rate limit: the private reply waits, then goes out on a later try.
+    rateLimitedSends = 1;
+    await webhook(comment('c9', 'fan-c'));
+    let waiting: typeof messages.$inferSelect | undefined;
+    for (let i = 0; i < 100 && !waiting?.retryAt; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      [waiting] = await db.select().from(messages).where(eq(messages.status, 'queued'));
+    }
+    expect(waiting).toMatchObject({ attempts: 1, error: expect.stringContaining('hourly limit') });
+    const retryAt = waiting?.retryAt as Date;
+    const deps = { db, channels: allChannels(db, config.appSecret) };
+    // Not before its time.
+    await deliverStale({ ...deps, now: () => new Date(retryAt.getTime() - 60_000) });
+    const [still] = await db
+      .select()
+      .from(messages)
+      .where(eq(messages.id, waiting?.id ?? ''));
+    expect(still?.status).toBe('queued');
+    await deliverStale({ ...deps, now: () => new Date(retryAt.getTime() + 1000) });
+    const [sent] = await db
+      .select()
+      .from(messages)
+      .where(eq(messages.id, waiting?.id ?? ''));
+    expect(sent).toMatchObject({ status: 'sent', attempts: 2, retryAt: null, error: null });
   });
 
   it('answers each person once per comment trigger, unless told every comment', async () => {

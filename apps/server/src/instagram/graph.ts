@@ -51,6 +51,11 @@ export class MetaError extends Error {
     return /disabled access to Instagram Direct Messaging/i.test(this.message);
   }
 
+  /** Meta's rate limits (app, account or call volume): the same call works again later. */
+  get rateLimited(): boolean {
+    return [4, 17, 32, 613].includes(this.code);
+  }
+
   /** What to tell a person, for the errors people actually hit. */
   get friendly(): string {
     if (this.messagesOff) return MESSAGES_OFF;
@@ -62,8 +67,8 @@ export class MetaError extends Error {
       return 'Instagram doesn’t allow a private reply to this comment (it may be too old, already answered, or deleted).';
     if (this.code === 10 && /window/i.test(this.message))
       return 'Outside Instagram’s 24-hour messaging window.';
-    if (this.code === 4 || this.code === 17 || this.code === 613)
-      return 'Instagram rate limit reached; it will retry later.';
+    if (this.rateLimited)
+      return 'Instagram’s hourly limit on messages from apps was reached, so it waits and tries again.';
     if (/developer role/i.test(this.message))
       return 'This Instagram account isn’t a tester on your Meta app yet, or hasn’t accepted the invite.';
     return this.message;

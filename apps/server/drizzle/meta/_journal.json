@@ -183,6 +183,13 @@
       "when": 1796098947101,
       "tag": "0025_post_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1796189621578,
+      "tag": "0026_message_retry",
+      "breakpoints": true
     }
   ]
 }

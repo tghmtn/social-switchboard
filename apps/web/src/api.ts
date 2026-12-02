@@ -365,6 +365,8 @@ export type InboxDetail = {
     direction: 'in' | 'out';
     status: string;
     error: string | null;
+    /** Waiting out Meta's rate limit: when it tries again. */
+    retryAt: string | null;
     at: string;
     content: InboxMessageContent;
     /** "them", "Automation", or the teammate's name. */
