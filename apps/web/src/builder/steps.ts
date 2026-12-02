@@ -13,6 +13,7 @@ import {
   Sparkle,
 } from '@phosphor-icons/react';
 import type { ConditionRule, FlowNode, FlowNodeType, NodeOf } from '@social-switchboard/flow';
+import { readable } from './Preview';
 
 // What the builder knows about each step type: how it's named, drawn, created and summarized.
 
@@ -269,7 +270,7 @@ export function summarize(node: FlowNode, flowName: (id: string) => string | und
       const first = node.data.parts[0];
       const text =
         first?.type === 'text'
-          ? first.text
+          ? readable(first.text)
           : first?.type === 'image'
             ? '🖼 Image'
             : `📄 ${first?.name ?? ''}`;
@@ -277,7 +278,7 @@ export function summarize(node: FlowNode, flowName: (id: string) => string | und
       return [text, ...links].join('\n');
     }
     case 'ask':
-      return `${node.data.question}\n→ ${node.data.inputType}${node.data.saveTo ? ` saved to {{${node.data.saveTo}}}` : ''}`;
+      return `${readable(node.data.question)}\n→ ${node.data.inputType}${node.data.saveTo ? `, saved as ${node.data.saveTo.replaceAll('_', ' ')}` : ''}`;
     case 'condition':
       return `${node.data.cases.length} case${node.data.cases.length === 1 ? '' : 's'}, checked in order`;
     case 'action':
@@ -302,13 +303,13 @@ export function summarize(node: FlowNode, flowName: (id: string) => string | und
 export function actionText(a: NodeOf<'action'>['data']['actions'][number]) {
   switch (a.type) {
     case 'add_tag':
-      return `+ tag “${a.tag}”`;
+      return `Tag them “${a.tag}”`;
     case 'remove_tag':
-      return `− tag “${a.tag}”`;
+      return `Take off the tag “${a.tag}”`;
     case 'set_field':
-      return `${a.key} = ${a.value}`;
+      return `Save ${a.key.replaceAll('_', ' ')}: ${readable(a.value)}`;
     case 'clear_field':
-      return `clear ${a.key}`;
+      return `Clear ${a.key.replaceAll('_', ' ')}`;
     case 'set_consent':
       return `${a.channel} consent: ${a.granted ? 'yes' : 'no'}`;
     case 'notify_team':
