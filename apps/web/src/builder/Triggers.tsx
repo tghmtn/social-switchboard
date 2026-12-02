@@ -878,7 +878,7 @@ function PostDialog({
                 key={a.igUserId}
                 type="button"
                 aria-pressed={a.igUserId === account}
-                className={`btn btn-sm ${a.igUserId === account ? 'bg-surface-2 shadow-hard-sm' : ''}`}
+                className={`btn btn-sm ${a.igUserId === account ? 'btn-primary' : ''}`}
                 onClick={() => onAccount(a.igUserId)}
               >
                 @{a.username ?? a.name ?? a.igUserId}
