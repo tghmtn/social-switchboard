@@ -1,16 +1,22 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
-import { asc, eq } from 'drizzle-orm';
 import Fastify, { type FastifyServerOptions } from 'fastify';
 import { ZodError } from 'zod';
+import type { ApiCall } from './ai/assistant';
 import { aiRouter, aiStepper } from './ai/flow-step';
-import { findSessionUser, SESSION_COOKIE, sessionCookieOptions } from './auth/sessions';
+import {
+  activeWorkspace,
+  findSessionUser,
+  findUser,
+  SESSION_COOKIE,
+  sessionCookieOptions,
+} from './auth/sessions';
 import type { Config } from './config';
 import type { Db } from './db/client';
-import { workspaceMembers, workspaces } from './db/schema';
 import { notifier } from './notify';
 import { accountRoutes } from './routes/accounts';
 import { assistantRoutes } from './routes/assistant';
@@ -24,6 +30,8 @@ import { instagramPublicRoutes, instagramRoutes } from './routes/instagram';
 import { legalRoutes } from './routes/legal';
 import { libraryRoutes } from './routes/library';
 import { linkRoutes } from './routes/links';
+import { mcpRoutes } from './routes/mcp';
+import { oauthPublicRoutes, oauthRoutes } from './routes/oauth';
 import { overviewRoutes } from './routes/overview';
 import { simulatorRoutes } from './routes/simulator';
 import { webchatPublicRoutes, webchatRoutes } from './routes/webchat';
@@ -49,6 +57,9 @@ declare module 'fastify' {
   }
 }
 
+/** Set by the MCP endpoint's own calls into this API: see internalKey in buildApp. */
+export const ON_BEHALF_HEADER = 'x-switchboard-on-behalf';
+
 export type AppDeps = { db: Db; config: Config; channels?: ChannelRegistry; now?: () => Date };
 export type RouteDeps = AppDeps & { runtime: RuntimeDeps };
 
@@ -68,10 +79,29 @@ export async function buildApp(deps: AppDeps, logger: FastifyServerOptions['logg
   await app.register(cookie);
   await app.register(rateLimit, { global: false });
 
+  // The MCP endpoint calls this API as the person who connected the app, through app.inject
+  // with this header: a key only this process knows, then their user id.
+  const internalKey = randomBytes(32).toString('base64url');
+  const internal = (value: string) => {
+    const [key, userId] = value.split(' ');
+    const a = Buffer.from(key ?? '');
+    const b = Buffer.from(internalKey);
+    return a.length === b.length && timingSafeEqual(a, b) ? userId : undefined;
+  };
+
   app.decorateRequest('user', null);
   app.decorateRequest('workspace', null);
   app.addHook('onRequest', async (req, reply) => {
     if (!req.url.startsWith('/api/')) return;
+    const as = req.headers[ON_BEHALF_HEADER];
+    if (typeof as === 'string') {
+      const userId = internal(as);
+      const user = userId ? await findUser(deps.db, userId) : null;
+      if (!user) return;
+      req.user = user;
+      req.workspace = await activeWorkspace(deps.db, user.id);
+      return;
+    }
     const token = req.cookies[SESSION_COOKIE];
     if (!token) return;
     const found = await findSessionUser(deps.db, token);
@@ -85,15 +115,7 @@ export async function buildApp(deps: AppDeps, logger: FastifyServerOptions['logg
       token,
       sessionCookieOptions(req.protocol === 'https', found.expiresAt),
     );
-    // One workspace per install for now; the first membership is the active one.
-    const [membership] = await deps.db
-      .select({ id: workspaces.id, role: workspaceMembers.role, timeZone: workspaces.timeZone })
-      .from(workspaceMembers)
-      .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
-      .where(eq(workspaceMembers.userId, found.user.id))
-      .orderBy(asc(workspaceMembers.createdAt))
-      .limit(1);
-    req.workspace = membership ?? null;
+    req.workspace = await activeWorkspace(deps.db, found.user.id);
   });
 
   app.setErrorHandler((err, req, reply) => {
@@ -139,6 +161,26 @@ export async function buildApp(deps: AppDeps, logger: FastifyServerOptions['logg
   await app.register(instagramPublicRoutes(routeDeps), { prefix: '/api' });
   await app.register(facebookPublicRoutes(routeDeps), { prefix: '/api' });
   await app.register(webchatPublicRoutes(routeDeps), { prefix: '/api' });
+  await app.register(oauthPublicRoutes(routeDeps));
+  /** This API as someone who connected an app: the same checks and permissions as their session. */
+  const apiAs =
+    (userId: string): ApiCall =>
+    async (method, url, payload) => {
+      const res = await app.inject({
+        method,
+        url,
+        payload,
+        headers: { [ON_BEHALF_HEADER]: `${internalKey} ${userId}` },
+      });
+      let body: unknown = null;
+      try {
+        body = res.json();
+      } catch {
+        body = res.body;
+      }
+      return { status: res.statusCode, body };
+    };
+  await app.register(mcpRoutes({ ...routeDeps, apiAs }));
   for (const routes of [
     contactRoutes,
     accountRoutes,
@@ -152,6 +194,7 @@ export async function buildApp(deps: AppDeps, logger: FastifyServerOptions['logg
     workspaceRoutes,
     assistantRoutes,
     webchatRoutes,
+    oauthRoutes,
   ]) {
     await app.register(routes(routeDeps), { prefix: '/api' });
   }

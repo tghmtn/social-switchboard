@@ -42,6 +42,12 @@ Open **Channels** in the app. A step-by-step guide walks you through Meta's setu
 
 The guide's text lives in [`docs/guides/connect-instagram.md`](docs/guides/connect-instagram.md). Installs fetch the latest version from this repo, so when Meta moves a button, one fix here reaches everyone. To use only the copy bundled with your version, set `GUIDE_UPDATES=off`.
 
+### Connecting Claude (MCP)
+
+The install is also an MCP server at `<PUBLIC_URL>/mcp`, so Claude (or another AI app that speaks MCP) can work your automations, contacts and Inbox: build, copy and publish automations, check which one answers a comment, test them in the Simulator, tag and edit contacts, read conversations and send replies. It can't change channels, the team or settings.
+
+In Claude, add a custom connector with that URL. Claude sends you to a page of this install to sign in and allow it; it then acts as you, with your role's permissions. Changes it makes are listed with the in-app assistant's, under **Settings → AI**. Remove the connector in Claude to disconnect.
+
 ## Develop
 
 ```bash

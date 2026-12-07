@@ -855,3 +855,42 @@ export const webhookEvents = pgTable(
     index('webhook_events_pending_idx').on(t.receivedAt).where(sql`${t.processedAt} is null`),
   ],
 );
+
+/** Apps that registered to sign in here (Claude's connector does, the first time it connects). */
+export const oauthClients = pgTable('oauth_clients', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  clientId: text('client_id').notNull().unique(),
+  name: text('name').notNull(),
+  redirectUris: text('redirect_uris').array().notNull(),
+  createdAt: createdAt(),
+});
+
+export const oauthTokenKind = pgEnum('oauth_token_kind', ['code', 'access', 'refresh']);
+
+/**
+ * What a connected app holds: a one-time sign-in code, then access and refresh tokens. Only the
+ * SHA-256 is kept, like sessions. An access token works on /mcp only, as the person who allowed it.
+ */
+export const oauthTokens = pgTable(
+  'oauth_tokens',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tokenHash: text('token_hash').notNull().unique(),
+    kind: oauthTokenKind('kind').notNull(),
+    clientId: uuid('client_id')
+      .notNull()
+      .references(() => oauthClients.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** For a code: what /token must be shown (PKCE) and where it was sent. */
+    codeChallenge: text('code_challenge'),
+    redirectUri: text('redirect_uri'),
+    resource: text('resource'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [index('oauth_tokens_user_idx').on(t.userId, t.kind)],
+);

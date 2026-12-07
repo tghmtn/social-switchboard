@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { and, eq, gt } from 'drizzle-orm';
+import { and, asc, eq, gt } from 'drizzle-orm';
 import type { SessionUser } from '../app';
 import type { Db } from '../db/client';
-import { sessions, users } from '../db/schema';
+import { sessions, users, workspaceMembers, workspaces } from '../db/schema';
 
 /** The user as the API returns it, with a ready-made full name for display. */
 export const publicUser = (u: {
@@ -65,6 +65,32 @@ export async function findSessionUser(db: Db, token: string) {
     await db.update(sessions).set({ expiresAt }).where(eq(sessions.id, id));
   }
   return { user: publicUser(user), expiresAt };
+}
+
+/** A user by id, for requests made on someone's behalf (a connected app) rather than a session. */
+export async function findUser(db: Db, id: string) {
+  const [row] = await db
+    .select({
+      id: users.id,
+      email: users.email,
+      firstName: users.firstName,
+      lastName: users.lastName,
+    })
+    .from(users)
+    .where(eq(users.id, id));
+  return row ? publicUser(row) : null;
+}
+
+/** One workspace per install for now; the first membership is the active one. */
+export async function activeWorkspace(db: Db, userId: string) {
+  const [membership] = await db
+    .select({ id: workspaces.id, role: workspaceMembers.role, timeZone: workspaces.timeZone })
+    .from(workspaceMembers)
+    .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
+    .where(eq(workspaceMembers.userId, userId))
+    .orderBy(asc(workspaceMembers.createdAt))
+    .limit(1);
+  return membership ?? null;
 }
 
 export async function deleteSession(db: Db, token: string) {

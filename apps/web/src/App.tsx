@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-route
 import { ApiError, api, type Me } from './api';
 import { AcceptInvite } from './pages/AcceptInvite';
 import { Channels, InstagramChannel } from './pages/Channels';
+import { ConnectApp } from './pages/ConnectApp';
 import { ContactDetail } from './pages/ContactDetail';
 import { Contacts } from './pages/Contacts';
 import { FacebookChannel } from './pages/FacebookChannel';
@@ -50,6 +51,9 @@ export function App() {
   const invite = window.location.pathname.match(/^\/invite\/([\w-]+)$/)?.[1];
   if (invite && state.kind !== 'loading' && state.kind !== 'offline')
     return <AcceptInvite token={invite} onDone={load} />;
+  // An AI app asking to connect: once signed in, the "Allow?" page instead of the app.
+  if (window.location.pathname === '/oauth/authorize' && state.kind === 'ready')
+    return <ConnectApp />;
 
   switch (state.kind) {
     case 'loading':

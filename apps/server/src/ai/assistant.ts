@@ -25,7 +25,7 @@ const isToolUse = (b: StoredBlock): b is ToolUse =>
 
 /** Calls this install's own API as the signed-in person (their permissions apply). */
 export type ApiCall = (
-  method: 'GET' | 'POST' | 'PUT' | 'PATCH',
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   url: string,
   payload?: object,
 ) => Promise<{ status: number; body: unknown }>;
@@ -455,14 +455,14 @@ export function describeTrigger(c: Record<string, unknown>): string {
 
 // ---------------------------------------------------------------- running tools
 
-const failed = (r: { status: number; body: unknown }) => {
+export const failed = (r: { status: number; body: unknown }) => {
   const b = r.body as { error?: string; issues?: { path: unknown[]; message: string }[] } | null;
   const issues = b?.issues?.slice(0, 8).map((i) => `${i.path.join('.')}: ${i.message}`);
   return `The app refused this (${r.status}): ${b?.error ?? 'error'}${issues?.length ? `\n${issues.join('\n')}` : ''}`;
 };
 
 /** The connected accounts, named as the person knows them: @username, or the Page's name. */
-async function accountNames(api: ApiCall) {
+export async function accountNames(api: ApiCall) {
   const r = await api('GET', '/api/accounts');
   const list =
     r.status === 200
@@ -474,7 +474,7 @@ async function accountNames(api: ApiCall) {
 }
 
 /** Account names (as get_overview gives them) to the ids triggers use; a string: what's wrong. */
-async function accountIds(api: ApiCall, names: string[] | undefined) {
+export async function accountIds(api: ApiCall, names: string[] | undefined) {
   if (!names?.length) return null;
   const { list, label } = await accountNames(api);
   const plain = (s: string) =>
@@ -494,7 +494,7 @@ async function accountIds(api: ApiCall, names: string[] | undefined) {
 }
 
 /** Runs one tool through the API. Returns the text for Claude and a one-line summary for the log. */
-async function runTool(
+export async function runTool(
   api: ApiCall,
   name: string,
   raw: unknown,

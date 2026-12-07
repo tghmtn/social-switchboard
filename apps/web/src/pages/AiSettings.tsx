@@ -205,6 +205,9 @@ export function AiSection({ me }: { me: Me }) {
                         ? `Declined: ${a.tool.replace(/_/g, ' ')}`
                         : a.summary}
                       {a.decision === 'approved' && <span className="text-muted"> (approved)</span>}
+                      {a.decision === 'connector' && (
+                        <span className="text-muted"> (from Claude, via the connector)</span>
+                      )}
                     </span>
                   </li>
                 ))}
