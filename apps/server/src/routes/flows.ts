@@ -3,6 +3,7 @@ import {
   flowGraph,
   HANDLE_PLACEHOLDER,
   STARTERS,
+  type TriggerConfig,
   triggerConfig,
   validateFlow,
 } from '@social-switchboard/flow';
@@ -15,7 +16,7 @@ import { flows, flowVersions, instagramAccounts, runs, triggers } from '../db/sc
 import { answerEarlier, earlierComments } from '../instagram/earlier';
 import { MetaError } from '../instagram/graph';
 import { postAccountsOf } from '../instagram/owners';
-import { accountNamer, accountsOf } from './accounts';
+import { accountNamer, accountsOf, type Seen, seesAccount } from './accounts';
 import { notFound, requireWorkspace, who } from './guard';
 
 const idParam = z.object({ id: z.uuid() });
@@ -101,6 +102,45 @@ export const flowRoutes =
       if (ids.some((id) => !mine.has(id))) throw notFound('Account');
     };
 
+    /**
+     * The triggers a teammate sees: not ones limited to accounts they don't see, or whose posts
+     * are all on one. Everyone who sees every channel sees them all.
+     */
+    const seenTriggers = async <T extends { config: TriggerConfig; accounts: string[] | null }>(
+      workspaceId: string,
+      seen: Seen,
+      list: T[],
+    ): Promise<T[]> => {
+      if (seen === null) return list;
+      const watched = (t: T) =>
+        t.config.type === 'comment'
+          ? t.config.mediaIds
+          : t.config.type === 'story_reply'
+            ? t.config.storyIds
+            : [];
+      const owners = await postAccountsOf(db, config.appSecret, workspaceId, list.flatMap(watched));
+      return list.filter((t) => {
+        if (t.accounts?.length && !t.accounts.some((a) => seesAccount(seen, a))) return false;
+        const on = watched(t).flatMap((id) => owners.get(id) ?? []);
+        return on.length === 0 || on.some((a) => seesAccount(seen, a));
+      });
+    };
+    /** An automation is out of sight when it has triggers and the teammate sees none of them. */
+    const hiddenFlows = async (workspaceId: string, seen: Seen, flowIds?: string[]) => {
+      if (seen === null) return new Set<string>();
+      const all = await db
+        .select({ flowId: triggers.flowId, config: triggers.config, accounts: triggers.accounts })
+        .from(triggers)
+        .where(
+          and(
+            eq(triggers.workspaceId, workspaceId),
+            flowIds ? inArray(triggers.flowId, flowIds) : undefined,
+          ),
+        );
+      const seenIds = new Set((await seenTriggers(workspaceId, seen, all)).map((t) => t.flowId));
+      return new Set(all.map((t) => t.flowId).filter((id) => !seenIds.has(id)));
+    };
+
     app.get('/flow-starters', async () => ({
       starters: STARTERS.map(({ key, name, description, trigger }) => ({
         key,
@@ -129,6 +169,7 @@ export const flowRoutes =
         .leftJoin(flowVersions, eq(flowVersions.id, flows.publishedVersionId))
         .where(and(eq(flows.workspaceId, workspace.id), isNull(flows.archivedAt)))
         .orderBy(desc(flows.updatedAt));
+      const hidden = await hiddenFlows(workspace.id, workspace.accounts);
       // The posts its comment triggers watch, for a thumbnail on its tile; and every post or story
       // its triggers watch (on or off), for which account it's for.
       const postIds = new Map<string, string[]>();
@@ -161,31 +202,34 @@ export const flowRoutes =
         if (t.enabled && t.config.type === 'comment') add(postIds, t.flowId, ids);
         add(limited, t.flowId, t.accounts ?? []);
       }
-      const named = await accountNamer(db, workspace.id);
+      const named = await accountNamer(db, workspace.id, workspace.accounts);
       // Only worth working out once there's more than one account to tell apart.
       const owners = named.accounts.length
         ? await postAccountsOf(db, config.appSecret, workspace.id, [...watched.values()].flat())
         : new Map<string, string>();
       return {
-        flows: rows.map(({ draft, published, disabledAt, ...r }) => ({
-          ...r,
-          // Both sides come back from jsonb, so key order matches and a string compare is enough.
-          hasUnpublishedChanges: !published || JSON.stringify(draft) !== JSON.stringify(published),
-          on: !disabledAt,
-          postIds: postIds.get(r.id) ?? [],
-          /**
-           * The accounts whose posts it watches, or its triggers are limited to; empty: not tied
-           * to one (keywords or any story, on every account).
-           */
-          accounts: [
-            ...new Set([
-              ...(watched.get(r.id) ?? [])
-                .map((id) => owners.get(id))
-                .filter((a): a is string => Boolean(a)),
-              ...(limited.get(r.id) ?? []),
-            ]),
-          ],
-        })),
+        flows: rows
+          .filter((r) => !hidden.has(r.id))
+          .map(({ draft, published, disabledAt, ...r }) => ({
+            ...r,
+            // Both sides come back from jsonb, so key order matches and a string compare is enough.
+            hasUnpublishedChanges:
+              !published || JSON.stringify(draft) !== JSON.stringify(published),
+            on: !disabledAt,
+            postIds: postIds.get(r.id) ?? [],
+            /**
+             * The accounts whose posts it watches, or its triggers are limited to; empty: not tied
+             * to one (keywords or any story, on every account).
+             */
+            accounts: [
+              ...new Set([
+                ...(watched.get(r.id) ?? [])
+                  .map((id) => owners.get(id))
+                  .filter((a): a is string => Boolean(a)),
+                ...(limited.get(r.id) ?? []),
+              ]),
+            ].filter((a) => seesAccount(workspace.accounts, a)),
+          })),
         /** For filtering by account: only when there's more than one. */
         accounts: named.accounts,
       };
@@ -289,6 +333,8 @@ export const flowRoutes =
       const { workspace } = who(req);
       const { id } = idParam.parse(req.params);
       const flow = await ownFlow(workspace.id, id);
+      if ((await hiddenFlows(workspace.id, workspace.accounts, [id])).has(id))
+        throw notFound('Automation');
       const [issues, flowTriggers, versions] = await Promise.all([
         checkFlow(db, workspace.id, flow.draft),
         db
@@ -439,8 +485,13 @@ export const flowRoutes =
         .innerJoin(flows, eq(flows.id, triggers.flowId))
         .where(and(eq(triggers.workspaceId, workspace.id), isNull(flows.archivedAt)))
         .orderBy(triggers.position, triggers.createdAt);
+      const seen = await seenTriggers(
+        workspace.id,
+        workspace.accounts,
+        rows.map((r) => ({ ...r, config: r.trigger.config, accounts: r.trigger.accounts })),
+      );
       return {
-        triggers: rows.map((r) => ({
+        triggers: seen.map((r) => ({
           ...r.trigger,
           flowName: r.flowName,
           flowPublished: r.published,

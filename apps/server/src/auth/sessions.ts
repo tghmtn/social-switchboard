@@ -84,13 +84,20 @@ export async function findUser(db: Db, id: string) {
 /** One workspace per install for now; the first membership is the active one. */
 export async function activeWorkspace(db: Db, userId: string) {
   const [membership] = await db
-    .select({ id: workspaces.id, role: workspaceMembers.role, timeZone: workspaces.timeZone })
+    .select({
+      id: workspaces.id,
+      role: workspaceMembers.role,
+      timeZone: workspaces.timeZone,
+      accounts: workspaceMembers.accounts,
+    })
     .from(workspaceMembers)
     .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
     .where(eq(workspaceMembers.userId, userId))
     .orderBy(asc(workspaceMembers.createdAt))
     .limit(1);
-  return membership ?? null;
+  if (!membership) return null;
+  // Owners see every channel, whatever was saved before they became one.
+  return { ...membership, accounts: membership.role === 'owner' ? null : membership.accounts };
 }
 
 export async function deleteSession(db: Db, token: string) {

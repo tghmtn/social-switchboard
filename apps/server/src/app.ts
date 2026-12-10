@@ -48,7 +48,13 @@ export type SessionUser = {
   name: string;
 };
 
-export type RequestWorkspace = { id: string; role: 'owner' | 'admin' | 'agent'; timeZone: string };
+export type RequestWorkspace = {
+  id: string;
+  role: 'owner' | 'admin' | 'agent';
+  timeZone: string;
+  /** The channels they see (see workspaceMembers.accounts); null is every one. */
+  accounts: string[] | null;
+};
 
 declare module 'fastify' {
   interface FastifyRequest {

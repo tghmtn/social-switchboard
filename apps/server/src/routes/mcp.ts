@@ -59,6 +59,7 @@ export const mcpRoutes =
             api: apiAs(user.id),
             db,
             workspaceId: workspace.id,
+            accounts: workspace.accounts,
             user: { id: user.id, name: user.name, email: user.email },
           },
           req.body,

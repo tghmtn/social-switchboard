@@ -16,6 +16,7 @@ import {
   TOOLS,
 } from '../ai/assistant';
 import type { Db } from '../db/client';
+import { type Seen, seesContact } from '../routes/accounts';
 
 // The MCP connector's tools: the in-app assistant's (same names and the same code path, so its
 // guide fits) plus contacts, the Inbox, the Simulator and the rest of what the app's pages do.
@@ -26,6 +27,8 @@ export type McpContext = {
   api: ApiCall;
   db: Db;
   workspaceId: string;
+  /** The channels the person sees; their activity lists only people on those. */
+  accounts: Seen;
   user: { id: string; name: string; email: string };
 };
 type Result = { text: string; isError?: boolean };
@@ -316,6 +319,7 @@ export const MCP_TOOLS: McpTool[] = [
           from runs r
           where r.workspace_id = ${ctx.workspaceId} and r.flow_id = ${input.flowId}
             and r.channel <> 'simulator' and r.started_at >= ${since}
+            and ${seesContact(sql`r.contact_id`, ctx.accounts)}
           group by r.status`),
         ctx.db.execute<{
           contact_id: string;
@@ -335,7 +339,7 @@ export const MCP_TOOLS: McpTool[] = [
             exists (select 1 from link_taps t where t.run_id = r.id) as tapped
           from runs r join contacts c on c.id = r.contact_id
           where r.workspace_id = ${ctx.workspaceId} and r.flow_id = ${input.flowId}
-            and r.channel <> 'simulator'
+            and r.channel <> 'simulator' and ${seesContact(sql`r.contact_id`, ctx.accounts)}
           order by r.started_at desc limit ${input.limit}`),
       ]);
       const by = Object.fromEntries(counts.rows.map((r) => [r.status, r.n]));

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { and, asc, eq, inArray, max, sql } from 'drizzle-orm';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import type { RouteDeps } from '../app';
+import type { RequestWorkspace, RouteDeps } from '../app';
 import { decryptSecret, encryptSecret, signToken, verifyToken } from '../crypto';
 import type { Db } from '../db/client';
 import { instagramAccounts, messages, metaApps, webhookEvents } from '../db/schema';
@@ -19,6 +19,7 @@ import {
   metaSecrets,
 } from '../instagram/settings';
 import { parseSignedRequestAny } from '../meta';
+import { seesAccount } from './accounts';
 import { notFound, requireAdmin, requireWorkspace, who } from './guard';
 
 // Instagram: the Meta app settings the wizard collects, the login hand-off, the webhook Meta calls,
@@ -382,7 +383,9 @@ export const instagramRoutes =
   async (app) => {
     app.addHook('preHandler', requireWorkspace);
 
-    const status = async (workspaceId: string) => {
+    /** The Channels page; it lists only the accounts this teammate sees. */
+    const status = async (workspace: RequestWorkspace) => {
+      const workspaceId = workspace.id;
       const s = await metaAppFor(db, workspaceId);
       const accounts = await db
         .select({
@@ -438,11 +441,11 @@ export const instagramRoutes =
         lastWebhookAt: s.lastWebhookAt,
         /** Last DM Instagram accepted from us: proves the account allows messages from apps. */
         lastSentAt: sent?.at ?? null,
-        accounts,
+        accounts: accounts.filter((a) => seesAccount(workspace.accounts, a.igUserId)),
       };
     };
 
-    app.get('/instagram/settings', async (req) => status(who(req).workspace.id));
+    app.get('/instagram/settings', async (req) => status(who(req).workspace));
 
     app.put('/instagram/settings', async (req) => {
       const { workspace } = requireAdmin(req);
@@ -490,7 +493,7 @@ export const instagramRoutes =
           updatedAt: new Date(),
         })
         .where(eq(metaApps.workspaceId, workspace.id));
-      return status(workspace.id);
+      return status(workspace);
     });
 
     /** A saved app secret, for the eye button (owners and admins). */
@@ -569,15 +572,20 @@ export const instagramRoutes =
         .update(metaApps)
         .set({ pendingTokenEnc: null, pendingTokenAt: null })
         .where(eq(metaApps.workspaceId, workspace.id));
-      return status(workspace.id);
+      return status(workspace);
     });
 
     app.delete('/instagram/accounts/:id', async (req, reply) => {
       const { workspace } = requireAdmin(req);
       const { id } = z.object({ id: z.uuid() }).parse(req.params);
+      const [account] = await db
+        .select({ igUserId: instagramAccounts.igUserId })
+        .from(instagramAccounts)
+        .where(and(eq(instagramAccounts.id, id), eq(instagramAccounts.workspaceId, workspace.id)));
+      if (!account || !seesAccount(workspace.accounts, account.igUserId)) throw notFound('Account');
       const removed = await db
         .delete(instagramAccounts)
-        .where(and(eq(instagramAccounts.id, id), eq(instagramAccounts.workspaceId, workspace.id)))
+        .where(eq(instagramAccounts.id, id))
         .returning({ id: instagramAccounts.id });
       if (removed.length === 0) throw notFound('Account');
       return reply.code(204).send();
@@ -590,14 +598,16 @@ export const instagramRoutes =
       return graph.checkFileUrl(url);
     });
 
-    /** The account a picker shows: the one asked for, or else the first connected. */
-    const pickerAccount = async (workspaceId: string, ref?: string) => {
-      if (!ref) return accountFor(db, workspaceId, null);
+    /** The account a picker shows: the one asked for, or else the first connected they see. */
+    const pickerAccount = async (workspace: RequestWorkspace, ref?: string) => {
+      if (!ref && workspace.accounts === null) return accountFor(db, workspace.id, null);
+      if (!ref) ref = workspace.accounts?.find((a) => /^[0-9]+$/.test(a));
+      if (!ref || !seesAccount(workspace.accounts, ref)) return undefined;
       const [account] = await db
         .select()
         .from(instagramAccounts)
         .where(
-          and(eq(instagramAccounts.workspaceId, workspaceId), eq(instagramAccounts.igUserId, ref)),
+          and(eq(instagramAccounts.workspaceId, workspace.id), eq(instagramAccounts.igUserId, ref)),
         );
       return account;
     };
@@ -613,7 +623,7 @@ export const instagramRoutes =
     app.get('/instagram/media', async (req, reply) => {
       const { workspace } = who(req);
       const { after, account: ref } = pickerQuery.parse(req.query);
-      const account = await pickerAccount(workspace.id, ref);
+      const account = await pickerAccount(workspace, ref);
       const token = account ? decryptOptional(config.appSecret, account.accessTokenEnc) : undefined;
       if (!account || !token) return reply.code(409).send({ error: 'not_connected' });
       try {
@@ -643,7 +653,9 @@ export const instagramRoutes =
         return reply.code(400).send({
           error: 'That isn’t an Instagram post or reel link (instagram.com/p/… or /reel/…).',
         });
-      const accounts = await connectedAccounts(db, config.appSecret, workspace.id);
+      const accounts = (await connectedAccounts(db, config.appSecret, workspace.id)).filter((a) =>
+        seesAccount(workspace.accounts, a.igUserId),
+      );
       if (accounts.length === 0) return reply.code(409).send({ error: 'not_connected' });
       try {
         for (const account of accounts) {
@@ -682,7 +694,7 @@ export const instagramRoutes =
     app.get('/instagram/stories', async (req, reply) => {
       const { workspace } = who(req);
       const { account: ref } = pickerQuery.parse(req.query);
-      const account = await pickerAccount(workspace.id, ref);
+      const account = await pickerAccount(workspace, ref);
       const token = account ? decryptOptional(config.appSecret, account.accessTokenEnc) : undefined;
       if (!account || !token) return reply.code(409).send({ error: 'not_connected' });
       try {

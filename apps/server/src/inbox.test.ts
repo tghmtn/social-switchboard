@@ -526,6 +526,158 @@ describe.skipIf(!databaseUrl)('inbox basics', () => {
     expect(asked).toEqual([]);
   });
 
+  it('shows each teammate only the channels they’re given', async () => {
+    for (const [igUserId, username] of [
+      ['17841400000000001', 'mug_shop'],
+      ['17841400000000002', 'bowl_shop'],
+    ] as const)
+      await db
+        .insert(schema.instagramAccounts)
+        .values({ workspaceId, igUserId, username, accessTokenEnc: 'not-a-real-token' });
+    const to = (externalId: string, accountRef: string) =>
+      receive(
+        { db, channels: defaultChannels() },
+        { workspaceId, channel: 'instagram', externalId, text: 'Hi!', accountRef },
+      );
+    const { contactId: mugFan } = await to('mug-fan', '17841400000000001');
+    const { contactId: bowlFan } = await to('bowl-fan', '17841400000000002');
+
+    // Cassandra joins as an admin.
+    const made = await call<{ link: string }>(owner, 'POST', '/api/team/invites', {
+      email: 'cass@example.test',
+      role: 'admin',
+    });
+    const joined = await app.inject({
+      method: 'POST',
+      url: `/api/invites/${made.body.link.split('/invite/')[1]}/accept`,
+      payload: { firstName: 'Cassandra', password: 'another long password' },
+    });
+    const session = joined.cookies.find((c) => c.name === 'ss_session');
+    const cass: Record<string, string> = session ? { ss_session: session.value } : {};
+    const cassId = (await call<{ user: { id: string } }>(cass, 'GET', '/api/me')).body.user.id;
+    type Team = {
+      members: { userId: string; accounts: string[] | null }[];
+      channels: { id: string }[];
+    };
+    const give = (cookies: Record<string, string>, userId: string, accounts: string[] | null) =>
+      app.inject({
+        method: 'PATCH',
+        url: `/api/team/members/${userId}`,
+        cookies,
+        payload: { accounts },
+      });
+    type Inbox = { conversations: { contactId: string }[]; counts: Record<string, number> };
+    const inboxOf = async (cookies: Record<string, string>) =>
+      (await call<Inbox>(cookies, 'GET', '/api/inbox?view=all')).body;
+
+    // Everyone sees every channel to begin with.
+    expect((await inboxOf(cass)).counts.all).toBe(2);
+    // Only owners choose, and owners see everything.
+    expect((await give(cass, cassId, ['17841400000000001'])).statusCode).toBe(403);
+    expect((await give(owner, cassId, ['someone-else'])).statusCode).toBe(404);
+    expect((await give(owner, ownerId, ['17841400000000001'])).statusCode).toBe(409);
+    const limited = await give(owner, cassId, ['17841400000000001']);
+    expect(limited.statusCode).toBe(200);
+    const team = limited.json() as Team;
+    expect(team.members.find((m) => m.userId === cassId)?.accounts).toEqual(['17841400000000001']);
+    expect(team.channels.map((c) => c.id).sort()).toEqual([
+      '17841400000000001',
+      '17841400000000002',
+    ]);
+
+    // Her inbox, contacts, Home numbers, account lists and Channels page: the mug shop's only.
+    const hers = await inboxOf(cass);
+    expect(hers.conversations.map((c) => c.contactId)).toEqual([mugFan]);
+    expect(hers.counts.all).toBe(1);
+    expect((await call(cass, 'GET', '/api/inbox/summary')).status).toBe(200);
+    const people = await call<{ contacts: { id: string }[]; total: number }>(
+      cass,
+      'GET',
+      '/api/contacts',
+    );
+    expect(people.body).toMatchObject({ total: 1, contacts: [{ id: mugFan }] });
+    for (const url of [
+      `/api/inbox/${bowlFan}`,
+      `/api/contacts/${bowlFan}`,
+      '/api/accounts/17841400000000002/picture',
+    ])
+      expect((await call(cass, 'GET', url)).status).toBe(404);
+    expect((await call(cass, 'POST', `/api/inbox/${bowlFan}/note`, { text: 'Hi' })).status).toBe(
+      404,
+    );
+    expect((await call<{ contacts: number }>(cass, 'GET', '/api/overview')).body.contacts).toBe(1);
+    const accounts = await call<{ accounts: { id: string }[] }>(cass, 'GET', '/api/accounts');
+    expect(accounts.body.accounts.map((a) => a.id)).toEqual(['17841400000000001']);
+    const channelPage = await call<{ accounts: { igUserId: string }[] }>(
+      cass,
+      'GET',
+      '/api/instagram/settings',
+    );
+    expect(channelPage.body.accounts.map((a) => a.igUserId)).toEqual(['17841400000000001']);
+    // She doesn't see the bowl shop on the Team page either.
+    const herTeam = await call<Team>(cass, 'GET', '/api/team');
+    expect(herTeam.body.channels.map((c) => c.id)).toEqual(['17841400000000001']);
+
+    // The owner still sees both, and can't give her a conversation she wouldn't see.
+    expect((await inboxOf(owner)).counts.all).toBe(2);
+    expect(
+      (await call(owner, 'POST', `/api/inbox/${bowlFan}/assign`, { userId: cassId })).status,
+    ).toBe(409);
+    expect(
+      (await call(owner, 'POST', `/api/inbox/${mugFan}/assign`, { userId: cassId })).status,
+    ).toBe(200);
+    const offered = await call<{ team: { id: string }[] }>(owner, 'GET', `/api/inbox/${bowlFan}`);
+    expect(offered.body.team.map((t) => t.id)).toEqual([ownerId]);
+
+    // Automations only for the bowl shop are out of sight; ones for every account stay.
+    const automation = async (name: string, triggerAccounts: string[] | null) => {
+      const { body } = await call<{ flow: { id: string } }>(owner, 'POST', '/api/flows', {
+        name,
+        starter: 'blank',
+      });
+      await call(owner, 'POST', '/api/triggers', {
+        flowId: body.flow.id,
+        config: { type: 'keyword', keywords: [name.toLowerCase()] },
+        accounts: triggerAccounts,
+      });
+      return body.flow.id;
+    };
+    const bowls = await automation('Bowls', ['17841400000000002']);
+    const hours = await automation('Hours', null);
+    const draft = (
+      await call<{ flow: { id: string } }>(owner, 'POST', '/api/flows', {
+        name: 'Draft',
+        starter: 'blank',
+      })
+    ).body.flow.id;
+    const flows = await call<{ flows: { id: string }[] }>(cass, 'GET', '/api/flows');
+    expect(flows.body.flows.map((f) => f.id).sort()).toEqual([hours, draft].sort());
+    expect((await call(cass, 'GET', `/api/flows/${bowls}`)).status).toBe(404);
+    expect((await call(cass, 'GET', `/api/flows/${hours}`)).status).toBe(200);
+    const triggers = await call<{ triggers: { flowId: string }[] }>(cass, 'GET', '/api/triggers');
+    expect(triggers.body.triggers.map((t) => t.flowId)).toEqual([hours]);
+    expect((await call<{ flows: unknown[] }>(owner, 'GET', '/api/flows')).body.flows).toHaveLength(
+      3,
+    );
+
+    // Alerts about the bowl shop's people don't reach her.
+    await call(cass, 'POST', '/api/settings/notifications/devices', {
+      endpoint: 'https://web.push.apple.com/cassandra',
+      keys: { p256dh: 'B'.repeat(87), auth: 'a'.repeat(22) },
+    });
+    const notify = notifier({ db, appSecret: config.appSecret, publicUrl: config.publicUrl });
+    notify({ workspaceId, contactId: bowlFan, channel: 'instagram', kind: 'handoff' });
+    notify({ workspaceId, contactId: mugFan, channel: 'instagram', kind: 'handoff' });
+    for (let i = 0; i < 100 && sent.length < 1; i++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sent.map((n) => n.payload.url)).toEqual([`https://social.example.test/inbox/${mugFan}`]);
+
+    // Every box checked again: every channel, ones connected later too.
+    expect((await give(owner, cassId, null)).statusCode).toBe(200);
+    expect((await inboxOf(cass)).counts.all).toBe(2);
+  });
+
   it('snoozes a conversation until a time, or until they write', async () => {
     const { contactId } = await dm('snoozer', 'Can I order next month?');
     const inAnHour = new Date(Date.now() + 3_600_000).toISOString();

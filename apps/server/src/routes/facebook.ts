@@ -1,13 +1,14 @@
 import { and, asc, eq } from 'drizzle-orm';
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
-import type { RouteDeps } from '../app';
+import type { RequestWorkspace, RouteDeps } from '../app';
 import { encryptSecret, signToken, verifyToken } from '../crypto';
 import type { Db } from '../db/client';
 import { facebookPages, metaApps } from '../db/schema';
 import * as fb from '../facebook/graph';
 import { MetaError } from '../instagram/graph';
 import { decryptOptional, metaAppFor } from '../instagram/settings';
+import { seesAccount } from './accounts';
 import { notFound, requireAdmin, requireWorkspace, who } from './guard';
 import { metaUrls } from './instagram';
 
@@ -130,7 +131,9 @@ export const facebookRoutes =
       }
     };
 
-    const status = async (workspaceId: string) => {
+    /** The Channels page; it lists only the Pages this teammate sees. */
+    const status = async (workspace: RequestWorkspace) => {
+      const workspaceId = workspace.id;
       const s = await metaAppFor(db, workspaceId);
       const pages = await db
         .select({
@@ -162,7 +165,7 @@ export const facebookRoutes =
         lastWebhookAt: s.lastWebhookAt,
         scopes: fb.PAGE_SCOPES,
         fields: fb.PAGE_FIELDS,
-        pages,
+        pages: pages.filter((p) => seesAccount(workspace.accounts, p.pageId)),
         /** Pages from the last login, waiting to be picked (tokens stay on the server). */
         pending: pendingOf(s).map((p) => ({
           id: p.id,
@@ -173,7 +176,7 @@ export const facebookRoutes =
       };
     };
 
-    app.get('/facebook/settings', async (req) => status(who(req).workspace.id));
+    app.get('/facebook/settings', async (req) => status(who(req).workspace));
 
     app.put('/facebook/settings', async (req) => {
       const { workspace } = requireAdmin(req);
@@ -211,7 +214,7 @@ export const facebookRoutes =
           updatedAt: new Date(),
         })
         .where(eq(metaApps.workspaceId, workspace.id));
-      return status(workspace.id);
+      return status(workspace);
     });
 
     /** Sends the browser to Facebook Login, which comes back to /api/facebook/callback. */
@@ -261,7 +264,7 @@ export const facebookRoutes =
           .update(metaApps)
           .set({ facebookPendingEnc: null, facebookPendingAt: null, updatedAt: new Date() })
           .where(eq(metaApps.workspaceId, workspace.id));
-      return { ...(await status(workspace.id)), failed };
+      return { ...(await status(workspace)), failed };
     });
 
     app.delete('/facebook/pages/:id', async (req) => {
@@ -271,11 +274,11 @@ export const facebookRoutes =
         .select()
         .from(facebookPages)
         .where(and(eq(facebookPages.id, id), eq(facebookPages.workspaceId, workspace.id)));
-      if (!page) throw notFound('Page');
+      if (!page || !seesAccount(workspace.accounts, page.pageId)) throw notFound('Page');
       const token = decryptOptional(config.appSecret, page.accessTokenEnc);
       if (token) await fb.unsubscribePage(page.pageId, token).catch(() => undefined);
       await db.delete(facebookPages).where(eq(facebookPages.id, id));
-      return status(workspace.id);
+      return status(workspace);
     });
 
     /** Recent posts on the workspace's Pages, for comment triggers on specific posts. */
@@ -289,7 +292,7 @@ export const facebookRoutes =
         );
       if (pages.length === 0) return reply.code(409).send({ error: 'not_connected' });
       const posts = [];
-      for (const page of pages) {
+      for (const page of pages.filter((p) => seesAccount(workspace.accounts, p.pageId))) {
         const token = decryptOptional(config.appSecret, page.accessTokenEnc);
         if (!token) continue;
         try {

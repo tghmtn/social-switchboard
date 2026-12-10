@@ -121,6 +121,11 @@ export const workspaceMembers = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     role: memberRole('role').notNull(),
+    /**
+     * The channels they see: connected accounts' ids (an Instagram account's, a Page's), plus
+     * "webchat". Null means every channel, ones connected later too. Owners always see all.
+     */
+    accounts: text('accounts').array(),
     createdAt: createdAt(),
   },
   (t) => [primaryKey({ columns: [t.workspaceId, t.userId] })],

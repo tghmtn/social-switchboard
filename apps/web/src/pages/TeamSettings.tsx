@@ -1,10 +1,13 @@
 import { type FormEvent, useState } from 'react';
 import { Link } from 'react-router';
-import { ApiError, api, type Me, useApi } from '../api';
+import { type AccountRef, ApiError, api, type Me, useApi } from '../api';
+import { AccountPicture } from '../components/AccountChip';
+import { accountLabel } from '../components/AccountFilter';
 import { Field, FormError, Select } from '../ui';
 import { CopyText } from './Channels';
 
-// Settings for owners and admins: who's on the team (members, roles, invite links).
+// Settings for owners and admins: who's on the team (members, roles, which channels each one
+// sees, invite links).
 
 type Team = {
   members: {
@@ -13,10 +16,14 @@ type Team = {
     lastName: string;
     email: string;
     role: 'owner' | 'admin' | 'agent';
+    /** The channels' ids they see; null is every one (owners always). */
+    accounts: string[] | null;
   }[];
   invites: { id: string; email: string; role: string; expiresAt: string }[];
   /** Email is set up, so invites can be sent instead of copied. */
   canEmail: boolean;
+  /** Every channel: connected accounts, and the web chat when it's on. */
+  channels: AccountRef[];
 };
 type Invited = { to: string; link: string; sent: boolean; sendError?: string };
 
@@ -73,7 +80,7 @@ export function TeamSection({ me }: { me: Me }) {
           Team
         </h2>
         <p className="mt-1 text-[15px] text-muted">
-          Everyone shares the inbox. Free for any number of people.
+          Everyone shares the inbox, on the channels they’re given. Free for any number of people.
         </p>
       </div>
       <ul className="card divide-y-2 divide-line p-0">
@@ -133,6 +140,23 @@ export function TeamSection({ me }: { me: Me }) {
                 >
                   {you ? 'Leave' : 'Remove'}
                 </button>
+              )}
+              {(team.data?.channels.length ?? 0) > 1 && (
+                <ChannelAccess
+                  name={name}
+                  member={m}
+                  channels={team.data?.channels ?? []}
+                  canChange={role === 'owner'}
+                  onChange={async (accounts) => {
+                    try {
+                      team.setData(
+                        await api<Team>(`/team/members/${m.userId}`, { accounts }, 'PATCH'),
+                      );
+                    } catch (err) {
+                      setError(errorText(err, 'Couldn’t change their channels.'));
+                    }
+                  }}
+                />
               )}
             </li>
           );
@@ -228,5 +252,73 @@ export function TeamSection({ me }: { me: Me }) {
       )}
       <FormError message={error} />
     </section>
+  );
+}
+
+/**
+ * Which channels a teammate sees: everything about the others (conversations, contacts,
+ * automations, alerts) stays out of their Switchboard. Every box checked is every channel, ones
+ * connected later too.
+ */
+function ChannelAccess({
+  name,
+  member,
+  channels,
+  canChange,
+  onChange,
+}: {
+  name: string;
+  member: Team['members'][number];
+  channels: AccountRef[];
+  canChange: boolean;
+  onChange: (accounts: string[] | null) => void;
+}) {
+  const sees = (id: string) => member.accounts === null || member.accounts.includes(id);
+  if (member.role === 'owner')
+    return <p className="basis-full text-[13px] text-muted">Sees every channel, as owners do.</p>;
+  if (!canChange)
+    return (
+      <p className="basis-full text-[13px] text-muted">
+        Sees{' '}
+        {member.accounts === null
+          ? 'every channel'
+          : member.accounts.length === 0
+            ? 'no channels'
+            : channels
+                .filter((c) => sees(c.id))
+                .map(accountLabel)
+                .join(', ')}
+      </p>
+    );
+  const toggle = (id: string) => {
+    const now = channels.map((c) => c.id).filter(sees);
+    const next = now.includes(id) ? now.filter((x) => x !== id) : [...now, id];
+    onChange(next.length === channels.length ? null : next);
+  };
+  return (
+    <fieldset className="grid basis-full gap-1.5">
+      <legend className="mb-1 text-[13px] font-bold">Channels {name} sees</legend>
+      <div className="flex flex-wrap gap-x-5 gap-y-1.5">
+        {channels.map((c) => (
+          <label key={c.id} className="flex cursor-pointer items-center gap-2 text-[14px]">
+            <input
+              type="checkbox"
+              className="h-4 w-4"
+              checked={sees(c.id)}
+              onChange={() => toggle(c.id)}
+            />
+            <AccountPicture account={c} size={18} />
+            {accountLabel(c)}
+          </label>
+        ))}
+      </div>
+      {member.accounts !== null && (
+        <p className="text-[13px] text-muted">
+          {member.accounts.length === 0
+            ? 'Nothing checked: their Inbox and Contacts are empty.'
+            : 'Channels connected later stay hidden from them until checked here.'}
+        </p>
+      )}
+    </fieldset>
   );
 }

@@ -2,7 +2,7 @@ import { and, asc, desc, eq, inArray, lte, ne, sql } from 'drizzle-orm';
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { aiErrorText, plainText, recordUsage, workspaceAi } from '../ai/client';
-import type { RouteDeps } from '../app';
+import type { RequestWorkspace, RouteDeps } from '../app';
 import type { Tx } from '../db/client';
 import {
   contactEvents,
@@ -18,8 +18,16 @@ import {
 import { attachmentLine } from '../instagram/attachments';
 import { loadSnapshot, lockContact, pauseForPerson, recordEvent } from '../runtime/contacts';
 import { deliver } from '../runtime/runtime';
-import { accountIdsParam, accountNamer, inAccounts } from './accounts';
-import { notFound, requireWorkspace, who } from './guard';
+import {
+  accountIdsParam,
+  accountNamer,
+  inAccounts,
+  mustSeeContact,
+  type Seen,
+  seesAccount,
+  seesContact,
+} from './accounts';
+import { conflict, notFound, requireWorkspace, who } from './guard';
 
 // The inbox: every conversation on the real channels (the simulator stays out), newest first,
 // with read state per teammate, open/closed, snooze, an assignee, internal notes, and replies
@@ -28,6 +36,10 @@ import { notFound, requireWorkspace, who } from './guard';
 const VIEWS = ['open', 'unread', 'mine', 'bot', 'attention', 'snoozed', 'closed', 'all'] as const;
 type View = (typeof VIEWS)[number];
 const DAY = 24 * 3_600_000;
+
+/** Whether a teammate who sees `seen` sees this identity's channel (web chat has no account). */
+const seesIdentity = (seen: Seen, i: { channel: string; accountRef: string | null }) =>
+  seesAccount(seen, i.accountRef ?? i.channel);
 
 /** Raw SQL hands timestamps back in Postgres's own format; the browser gets ISO 8601. */
 const iso = (v: string | null) => (v === null ? null : new Date(v).toISOString());
@@ -93,9 +105,9 @@ export const inboxRoutes =
     /**
      * The latest real-channel message per contact, with unread counts for this teammate. Snoozed
      * means hidden until a time that hasn't come; once it has, the conversation sorts as if it
-     * had just come in.
+     * had just come in. Only the ones on channels this teammate sees.
      */
-    const conversations = (workspaceId: string, userId: string) => sql`
+    const conversations = (workspaceId: string, userId: string, seen: Seen) => sql`
       select c.id, c.first_name, c.last_name, c.email, c.conversation_status, c.assigned_user_id,
         c.automation_paused_at, c.automation_resume_at, c.snoozed_until,
         coalesce(c.snoozed_until > now(), false) as snoozed,
@@ -124,7 +136,7 @@ export const inboxRoutes =
         order by m.created_at desc, m.seq desc limit 1
       ) lm on true
       left join conversation_reads r on r.contact_id = c.id and r.user_id = ${userId}
-      where c.workspace_id = ${workspaceId}`;
+      where c.workspace_id = ${workspaceId} and ${seesContact(sql`c.id`, seen)}`;
 
     const viewFilter = (view: View, userId: string) => {
       switch (view) {
@@ -161,8 +173,8 @@ export const inboxRoutes =
           limit: z.coerce.number().int().min(1).max(200).default(60),
         })
         .parse(req.query);
-      const base = conversations(workspace.id, user.id);
-      const accounts = await accountNamer(db, workspace.id);
+      const base = conversations(workspace.id, user.id, workspace.accounts);
+      const accounts = await accountNamer(db, workspace.id, workspace.accounts);
       const like = q.q ? `%${q.q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%` : undefined;
       const search = like
         ? sql`(coalesce(first_name, '') || ' ' || coalesce(last_name, '') || ' ' ||
@@ -233,24 +245,25 @@ export const inboxRoutes =
     app.get('/inbox/summary', async (req) => {
       const { user, workspace } = who(req);
       const result = await db.execute<{ n: number }>(sql`select count(*)::int as n
-        from (${conversations(workspace.id, user.id)}) conv
+        from (${conversations(workspace.id, user.id, workspace.accounts)}) conv
         where unread > 0 and conversation_status = 'open' and not snoozed`);
       return { unread: result.rows[0]?.n ?? 0 };
     });
 
-    const contactIn = async (workspaceId: string, id: string) => {
+    const contactIn = async (workspace: RequestWorkspace, id: string) => {
       const [c] = await db
         .select()
         .from(contacts)
-        .where(and(eq(contacts.id, id), eq(contacts.workspaceId, workspaceId)));
+        .where(and(eq(contacts.id, id), eq(contacts.workspaceId, workspace.id)));
       if (!c) throw notFound('Conversation');
+      await mustSeeContact(db, workspace, id);
       return c;
     };
 
     app.get('/inbox/:id', async (req) => {
       const { workspace } = who(req);
       const { id } = z.object({ id: z.uuid() }).parse(req.params);
-      const c = await contactIn(workspace.id, id);
+      const c = await contactIn(workspace, id);
       const [found, rows, notes, team, avatar, snapshot, accounts] = await Promise.all([
         db
           .select({
@@ -281,6 +294,8 @@ export const inboxRoutes =
             firstName: users.firstName,
             lastName: users.lastName,
             email: users.email,
+            role: workspaceMembers.role,
+            accounts: workspaceMembers.accounts,
           })
           .from(workspaceMembers)
           .innerJoin(users, eq(users.id, workspaceMembers.userId))
@@ -290,7 +305,7 @@ export const inboxRoutes =
         }>(sql`select floor(extract(epoch from updated_at))::bigint as v
           from contact_avatars where contact_id = ${id}`),
         db.transaction((tx) => loadSnapshot(tx, id, 'inbox')),
-        accountNamer(db, workspace.id),
+        accountNamer(db, workspace.id, workspace.accounts),
       ]);
       // Which of our accounts each identity talks to, by name (when there's more than one).
       const identities = found.map(({ accountRef, ...i }) => ({
@@ -360,7 +375,10 @@ export const inboxRoutes =
           by: names.get(String((n.data as { by?: string }).by)) ?? 'Someone',
           at: n.at,
         })),
-        team: team.map((u) => ({ id: u.id, name: names.get(u.id) ?? u.email })),
+        /** Who it can be given to: the teammates who see one of its channels. */
+        team: team
+          .filter((u) => u.role === 'owner' || found.some((i) => seesIdentity(u.accounts, i)))
+          .map((u) => ({ id: u.id, name: names.get(u.id) ?? u.email })),
       };
     });
 
@@ -368,7 +386,7 @@ export const inboxRoutes =
     app.post('/inbox/:id/read', async (req) => {
       const { user, workspace } = who(req);
       const { id } = z.object({ id: z.uuid() }).parse(req.params);
-      await contactIn(workspace.id, id);
+      await contactIn(workspace, id);
       const [last] = await db
         .select({ seq: sql<string>`max(${messages.seq})` })
         .from(messages)
@@ -400,7 +418,7 @@ export const inboxRoutes =
       const { user, workspace } = who(req);
       const { id } = z.object({ id: z.uuid() }).parse(req.params);
       const { text } = z.object({ text: z.string().trim().min(1).max(1000) }).parse(req.body);
-      await contactIn(workspace.id, id);
+      await contactIn(workspace, id);
       const [identity] = await db
         .select({ channel: contactIdentities.channel })
         .from(contactIdentities)
@@ -444,14 +462,15 @@ export const inboxRoutes =
       return { message: { id: sent?.id, status: sent?.status, error: sent?.error } };
     });
 
-    const update = (workspaceId: string, id: string, fn: (tx: Tx) => Promise<void>) =>
+    const update = (workspace: RequestWorkspace, id: string, fn: (tx: Tx) => Promise<void>) =>
       db.transaction(async (tx) => {
         await lockContact(tx, id);
         const [c] = await tx
           .select({ id: contacts.id })
           .from(contacts)
-          .where(and(eq(contacts.id, id), eq(contacts.workspaceId, workspaceId)));
+          .where(and(eq(contacts.id, id), eq(contacts.workspaceId, workspace.id)));
         if (!c) throw notFound('Conversation');
+        await mustSeeContact(tx, workspace, id);
         await fn(tx);
       });
 
@@ -459,7 +478,7 @@ export const inboxRoutes =
       const { user, workspace } = who(req);
       const { id } = z.object({ id: z.uuid() }).parse(req.params);
       const { status } = z.object({ status: z.enum(['open', 'closed']) }).parse(req.body);
-      await update(workspace.id, id, async (tx) => {
+      await update(workspace, id, async (tx) => {
         await tx
           .update(contacts)
           .set({
@@ -490,7 +509,7 @@ export const inboxRoutes =
             .nullable(),
         })
         .parse(req.body);
-      await update(workspace.id, id, async (tx) => {
+      await update(workspace, id, async (tx) => {
         await tx
           .update(contacts)
           .set({
@@ -514,7 +533,7 @@ export const inboxRoutes =
       const { userId } = z.object({ userId: z.uuid().nullable() }).parse(req.body);
       if (userId) {
         const [member] = await db
-          .select({ id: workspaceMembers.userId })
+          .select({ role: workspaceMembers.role, accounts: workspaceMembers.accounts })
           .from(workspaceMembers)
           .where(
             and(
@@ -523,8 +542,15 @@ export const inboxRoutes =
             ),
           );
         if (!member) throw notFound('Teammate');
+        if (member.role !== 'owner' && member.accounts !== null) {
+          const sees = await db.execute<{ ok: boolean }>(
+            sql`select ${seesContact(sql`${id}::uuid`, member.accounts)} as ok`,
+          );
+          if (!sees.rows[0]?.ok)
+            throw conflict('They don’t see this conversation’s channel (Settings → Team).');
+        }
       }
-      await update(workspace.id, id, async (tx) => {
+      await update(workspace, id, async (tx) => {
         await tx
           .update(contacts)
           // Given to someone, it's a person's now: Open (and in their Mine).
@@ -559,7 +585,7 @@ export const inboxRoutes =
     app.post('/inbox/:id/suggest', async (req, reply) => {
       const { user, workspace } = who(req);
       const { id } = z.object({ id: z.uuid() }).parse(req.params);
-      const c = await contactIn(workspace.id, id);
+      const c = await contactIn(workspace, id);
       const ai = await workspaceAi(db, config.appSecret, workspace.id);
       if (!ai) return reply.code(409).send({ error: 'Set up AI in Settings → AI first.' });
       const [ws] = await db
@@ -620,7 +646,7 @@ export const inboxRoutes =
       const { user, workspace } = who(req);
       const { id } = z.object({ id: z.uuid() }).parse(req.params);
       const { text } = z.object({ text: z.string().trim().min(1).max(2000) }).parse(req.body);
-      await update(workspace.id, id, (tx) =>
+      await update(workspace, id, (tx) =>
         recordEvent(tx, workspace.id, id, 'note', { text, by: user.id }),
       );
       return { ok: true };

@@ -1,8 +1,8 @@
 import { and, eq, type SQL, sql } from 'drizzle-orm';
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
-import type { RouteDeps } from '../app';
-import type { Db } from '../db/client';
+import type { RequestWorkspace, RouteDeps } from '../app';
+import type { Db, Tx } from '../db/client';
 import { facebookPages, instagramAccounts } from '../db/schema';
 import * as graph from '../instagram/graph';
 import { decryptOptional } from '../instagram/settings';
@@ -13,7 +13,21 @@ import { notFound, requireWorkspace, who } from './guard';
 
 export type Account = { id: string; channel: 'instagram' | 'facebook'; name: string };
 
-export async function accountsOf(db: Db, workspaceId: string): Promise<Account[]> {
+/**
+ * The channels a teammate sees (workspaceMembers.accounts): connected accounts' ids, plus
+ * "webchat". Null is every one.
+ */
+export type Seen = string[] | null;
+
+export const seesAccount = (seen: Seen, id: string | null | undefined) =>
+  seen === null || (Boolean(id) && seen.includes(id as string));
+
+/** The workspace's connected accounts, or just the ones `seen` lets a teammate see. */
+export async function accountsOf(
+  db: Db,
+  workspaceId: string,
+  seen: Seen = null,
+): Promise<Account[]> {
   const [instagram, facebook] = await Promise.all([
     db
       .select({ id: instagramAccounts.igUserId, name: instagramAccounts.username })
@@ -35,7 +49,7 @@ export async function accountsOf(db: Db, workspaceId: string): Promise<Account[]
       channel: 'facebook' as const,
       name: p.name ?? 'Facebook Page',
     })),
-  ];
+  ].filter((a) => seesAccount(seen, a.id));
 }
 
 /** A filter by account: one or more account ids, comma-separated (an empty list is all). */
@@ -60,9 +74,30 @@ export const inAccounts = (column: SQL, ids: string[]) =>
     sql`, `,
   )})`;
 
+/**
+ * True when the contact talks on a channel they see: an identity on one of those accounts (web
+ * chat's identities have no account, so they go by "webchat").
+ */
+export const seesContact = (contactId: SQL, seen: Seen) =>
+  seen === null
+    ? sql`true`
+    : seen.length === 0
+      ? sql`false`
+      : sql`exists (select 1 from contact_identities ci where ci.contact_id = ${contactId}
+          and ${inAccounts(sql`coalesce(ci.account_ref, ci.channel)`, seen)})`;
+
+/** Not found unless this teammate sees the contact (call once it's known to be the workspace's). */
+export async function mustSeeContact(db: Db | Tx, workspace: RequestWorkspace, id: string) {
+  if (workspace.accounts === null) return;
+  const result = await db.execute<{ ok: boolean }>(
+    sql`select ${seesContact(sql`${id}::uuid`, workspace.accounts)} as ok`,
+  );
+  if (!result.rows[0]?.ok) throw notFound('Contact');
+}
+
 /** Which account someone talks to, named only once there's more than one to tell apart. */
-export async function accountNamer(db: Db, workspaceId: string) {
-  const all = await accountsOf(db, workspaceId);
+export async function accountNamer(db: Db, workspaceId: string, seen: Seen = null) {
+  const all = await accountsOf(db, workspaceId, seen);
   const byId = new Map(all.map((a) => [a.id, a]));
   const several = all.length > 1;
   return {
@@ -89,14 +124,16 @@ export const accountRoutes =
     app.addHook('preHandler', requireWorkspace);
 
     /** Every connected account (Instagram accounts and Facebook Pages), by the id triggers use. */
-    app.get('/accounts', async (req) => ({
-      accounts: await accountsOf(db, who(req).workspace.id),
-    }));
+    app.get('/accounts', async (req) => {
+      const { workspace } = who(req);
+      return { accounts: await accountsOf(db, workspace.id, workspace.accounts) };
+    });
 
     /** The account's profile picture: Meta's link, asked for again once the saved one runs out. */
     app.get('/accounts/:ref/picture', async (req, reply) => {
       const { workspace } = who(req);
       const { ref } = z.object({ ref: z.string().trim().min(1).max(100) }).parse(req.params);
+      if (!seesAccount(workspace.accounts, ref)) throw notFound('Picture');
       const [ig] = await db
         .select()
         .from(instagramAccounts)

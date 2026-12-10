@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { and, asc, desc, eq, gt, isNull } from 'drizzle-orm';
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
-import type { RouteDeps } from '../app';
+import type { RequestWorkspace, RouteDeps } from '../app';
 import { decryptSecret, encryptSecret } from '../crypto';
 import {
   ALERT_CHANNELS,
@@ -30,6 +30,7 @@ import {
   smsReady,
 } from '../notify';
 import { deviceLabel, vapidKeys } from '../webpush';
+import { accountsOf, seesAccount } from './accounts';
 import { conflict, notFound, requireAdmin, requireWorkspace, who } from './guard';
 
 // Workspace settings: notifications (the senders, and each teammate's choices), and the team
@@ -464,8 +465,22 @@ export const workspaceRoutes =
       return { ok: true };
     });
 
-    const team = async (workspaceId: string) => {
-      const [members, pending] = await Promise.all([
+    /** The channels a teammate can be given: connected accounts, and the web chat when it's on. */
+    const channelsOf = async (workspaceId: string) => {
+      const [ws] = await db
+        .select({ webchat: workspaces.webchat })
+        .from(workspaces)
+        .where(eq(workspaces.id, workspaceId));
+      return [
+        ...(await accountsOf(db, workspaceId)),
+        ...(ws?.webchat?.enabled ? [{ id: 'webchat', channel: 'webchat', name: 'Web chat' }] : []),
+      ];
+    };
+
+    /** The team as `viewer` sees it: someone limited to some channels isn't shown the others. */
+    const team = async (viewer: RequestWorkspace) => {
+      const workspaceId = viewer.id;
+      const [members, pending, channels] = await Promise.all([
         db
           .select({
             userId: users.id,
@@ -473,6 +488,7 @@ export const workspaceRoutes =
             lastName: users.lastName,
             email: users.email,
             role: workspaceMembers.role,
+            accounts: workspaceMembers.accounts,
             since: workspaceMembers.createdAt,
           })
           .from(workspaceMembers)
@@ -495,16 +511,28 @@ export const workspaceRoutes =
             ),
           )
           .orderBy(asc(invites.createdAt)),
+        channelsOf(workspaceId),
       ]);
+      const shown = (ids: string[]) => ids.filter((id) => seesAccount(viewer.accounts, id));
       const [ws] = await db
         .select({ smtp: workspaces.smtp })
         .from(workspaces)
         .where(eq(workspaces.id, workspaceId));
       /** Email is set up, so invites can be sent instead of copied. */
-      return { members, invites: pending, canEmail: Boolean(ws?.smtp) };
+      return {
+        members: members.map((m) => ({
+          ...m,
+          /** The channels they see; null is every one (owners always). */
+          accounts: m.role === 'owner' || m.accounts === null ? null : shown(m.accounts),
+        })),
+        invites: pending,
+        canEmail: Boolean(ws?.smtp),
+        /** Every channel, for choosing who sees which. */
+        channels: channels.filter((c) => seesAccount(viewer.accounts, c.id)),
+      };
     };
 
-    app.get('/team', async (req) => team(who(req).workspace.id));
+    app.get('/team', async (req) => team(who(req).workspace));
 
     /**
      * Makes an invite link, and with `send` emails it to them (once email is set up). The link
@@ -568,7 +596,7 @@ export const workspaceRoutes =
           sendError = err instanceof Error ? err.message : String(err);
         }
       }
-      return { link, sent, sendError, ...(await team(workspace.id)) };
+      return { link, sent, sendError, ...(await team(workspace)) };
     });
 
     app.delete('/team/invites/:id', async (req) => {
@@ -577,7 +605,7 @@ export const workspaceRoutes =
       await db
         .delete(invites)
         .where(and(eq(invites.id, id), eq(invites.workspaceId, workspace.id)));
-      return team(workspace.id);
+      return team(workspace);
     });
 
     const owners = async (workspaceId: string) =>
@@ -590,25 +618,61 @@ export const workspaceRoutes =
           )
       ).map((o) => o.id);
 
-    /** Owners change roles; the last owner stays an owner. */
+    /**
+     * Owners change roles and which channels someone sees; the last owner stays an owner, and
+     * owners see every channel.
+     */
     app.patch('/team/members/:userId', async (req) => {
       const { workspace } = who(req);
       if (workspace.role !== 'owner')
-        throw Object.assign(new Error('Only owners can change roles.'), { statusCode: 403 });
+        throw Object.assign(new Error('Only owners can change roles and channels.'), {
+          statusCode: 403,
+        });
       const { userId } = z.object({ userId: z.uuid() }).parse(req.params);
-      const { role } = z.object({ role: z.enum(['owner', 'admin', 'agent']) }).parse(req.body);
+      const body = z
+        .object({
+          role: z.enum(['owner', 'admin', 'agent']).optional(),
+          /** The channels' ids (see team's `channels`); null is every one, ones added later too. */
+          accounts: z
+            .array(z.string().regex(/^[\w.-]{1,100}$/))
+            .max(50)
+            .nullable()
+            .optional(),
+        })
+        .refine((b) => b.role !== undefined || b.accounts !== undefined, 'Nothing to change.')
+        .parse(req.body);
+      const member = and(
+        eq(workspaceMembers.workspaceId, workspace.id),
+        eq(workspaceMembers.userId, userId),
+      );
+      const [target] = await db
+        .select({ role: workspaceMembers.role })
+        .from(workspaceMembers)
+        .where(member);
+      if (!target) throw notFound('Teammate');
+      const role = body.role ?? target.role;
       const current = await owners(workspace.id);
       if (role !== 'owner' && current.length === 1 && current[0] === userId)
         throw conflict('Make someone else an owner first.');
-      const updated = await db
+      if (body.accounts !== undefined && role === 'owner')
+        throw conflict('Owners see every channel.');
+      if (body.accounts) {
+        const known = new Set((await channelsOf(workspace.id)).map((c) => c.id));
+        if (body.accounts.some((id) => !known.has(id))) throw notFound('Channel');
+      }
+      await db
         .update(workspaceMembers)
-        .set({ role })
-        .where(
-          and(eq(workspaceMembers.workspaceId, workspace.id), eq(workspaceMembers.userId, userId)),
-        )
-        .returning({ id: workspaceMembers.userId });
-      if (updated.length === 0) throw notFound('Teammate');
-      return team(workspace.id);
+        .set({
+          role,
+          // Made an owner: every channel, and a clean slate if they're ever not one again.
+          ...(role === 'owner'
+            ? { accounts: null }
+            : body.accounts !== undefined
+              ? { accounts: body.accounts && [...new Set(body.accounts)] }
+              : {}),
+        })
+        .where(member);
+      return team(workspace);
     });
 
     /** Removes someone (or lets you leave). Admins can't remove owners; the last owner stays. */
@@ -635,6 +699,6 @@ export const workspaceRoutes =
         .where(
           and(eq(workspaceMembers.workspaceId, workspace.id), eq(workspaceMembers.userId, userId)),
         );
-      return team(workspace.id);
+      return team(workspace);
     });
   };

@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import nodemailer from 'nodemailer';
 import { decryptSecret } from './crypto';
 import type { Db } from './db/client';
@@ -335,6 +335,8 @@ export async function recipients(db: Db, workspaceId: string) {
   const rows = await db
     .select({
       userId: workspaceMembers.userId,
+      role: workspaceMembers.role,
+      accounts: workspaceMembers.accounts,
       accountEmail: users.email,
       email: notificationPrefs.email,
       phone: notificationPrefs.phone,
@@ -366,6 +368,8 @@ export async function recipients(db: Db, workspaceId: string) {
     : [];
   return rows.map((r) => ({
     userId: r.userId,
+    /** The channels they see; null is every one (owners always). */
+    accounts: r.role === 'owner' ? null : r.accounts,
     devices: devices.filter((d) => d.userId === r.userId),
     email: r.email || r.accountEmail,
     phone: r.phone ?? undefined,
@@ -394,11 +398,17 @@ async function send(deps: Deps, n: Notice) {
     .select({ first: contacts.firstName, last: contacts.lastName })
     .from(contacts)
     .where(eq(contacts.id, n.contactId));
-  const [identity] = await deps.db
-    .select({ username: contactIdentities.username })
+  const identities = await deps.db
+    .select({
+      username: contactIdentities.username,
+      channel: contactIdentities.channel,
+      accountRef: contactIdentities.accountRef,
+    })
     .from(contactIdentities)
-    .where(and(eq(contactIdentities.contactId, n.contactId), isNotNull(contactIdentities.username)))
-    .limit(1);
+    .where(eq(contactIdentities.contactId, n.contactId));
+  const identity = identities.find((i) => i.username);
+  // Web chat's identities have no account: it goes by "webchat".
+  const on = identities.map((i) => i.accountRef ?? i.channel);
   const name =
     [c?.first, c?.last].filter(Boolean).join(' ') ||
     (identity?.username ? `@${identity.username}` : 'Someone');
@@ -419,6 +429,8 @@ async function send(deps: Deps, n: Notice) {
 
   for (const r of await recipients(deps.db, n.workspaceId)) {
     if (personal && r.userId !== n.userId) continue;
+    // Not about people on channels they don't see.
+    if (r.accounts && !on.some((ref) => r.accounts?.includes(ref))) continue;
     const ways = r.events[n.kind] ?? [];
     if (ways.includes('browser'))
       for (const device of r.devices)

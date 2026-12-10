@@ -2,7 +2,7 @@ import { fieldKey, SYSTEM_FIELDS, tagName } from '@social-switchboard/flow';
 import { and, asc, count, desc, eq, sql } from 'drizzle-orm';
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
-import type { RouteDeps } from '../app';
+import type { RequestWorkspace, RouteDeps } from '../app';
 import { csvRow } from '../csv';
 import type { Tx } from '../db/client';
 import {
@@ -23,7 +23,7 @@ import {
   removeTag,
   saveFields,
 } from '../runtime/contacts';
-import { accountIdsParam, accountNamer, inAccounts } from './accounts';
+import { accountIdsParam, accountNamer, inAccounts, mustSeeContact, seesContact } from './accounts';
 import { notFound, requireWorkspace, who } from './guard';
 
 // Drizzle renders a column inside a select-list sql`` as a bare "id" when the query has one
@@ -81,8 +81,17 @@ export const contactRoutes =
   async (app) => {
     app.addHook('preHandler', requireWorkspace);
 
-    const filters = (workspaceId: string, q?: string, tag?: string, account: string[] = []) => {
-      const where = [eq(contacts.workspaceId, workspaceId)];
+    /** The workspace's contacts on channels this teammate sees, narrowed by a search. */
+    const filters = (
+      workspace: RequestWorkspace,
+      q?: string,
+      tag?: string,
+      account: string[] = [],
+    ) => {
+      const where = [
+        eq(contacts.workspaceId, workspace.id),
+        seesContact(CONTACT_ID, workspace.accounts),
+      ];
       if (q) {
         const like = `%${likeEscape(q)}%`;
         where.push(sql`(
@@ -104,7 +113,7 @@ export const contactRoutes =
     app.get('/contacts', async (req) => {
       const { workspace } = who(req);
       const query = listQuery.parse(req.query);
-      const where = filters(workspace.id, query.q, query.tag, query.account);
+      const where = filters(workspace, query.q, query.tag, query.account);
       const [rows, [total], named] = await Promise.all([
         db
           .select({
@@ -129,7 +138,7 @@ export const contactRoutes =
           .limit(query.limit)
           .offset(query.offset),
         db.select({ n: count() }).from(contacts).where(where),
-        accountNamer(db, workspace.id),
+        accountNamer(db, workspace.id, workspace.accounts),
       ]);
       return {
         contacts: rows.map(({ accountRef, ...c }) => ({ ...c, account: named.of(accountRef) })),
@@ -148,6 +157,7 @@ export const contactRoutes =
         .from(contactAvatars)
         .where(and(eq(contactAvatars.contactId, id), eq(contactAvatars.workspaceId, workspace.id)));
       if (!avatar) throw notFound('Picture');
+      await mustSeeContact(db, workspace, id);
       return reply
         .header('content-type', avatar.contentType)
         .header('cache-control', 'private, max-age=31536000, immutable')
@@ -193,7 +203,7 @@ export const contactRoutes =
             smsConsent: consentOf('sms'),
           })
           .from(contacts)
-          .where(eq(contacts.workspaceId, workspace.id))
+          .where(filters(workspace))
           .orderBy(asc(contacts.createdAt), asc(contacts.id))
           .limit(PAGE)
           .offset(offset);
@@ -231,6 +241,7 @@ export const contactRoutes =
         .from(contacts)
         .where(and(eq(contacts.id, id), eq(contacts.workspaceId, workspace.id)));
       if (!row) throw notFound('Contact');
+      await mustSeeContact(db, workspace, id);
 
       const [identities, consentRows, events, recentRuns, defs] = await Promise.all([
         db
@@ -318,7 +329,7 @@ export const contactRoutes =
 
     /** Loads the contact under its lock, checking it belongs to the caller's workspace. */
     const withContact = async <T>(
-      workspaceId: string,
+      workspace: RequestWorkspace,
       contactId: string,
       fn: (tx: Tx) => Promise<T>,
     ) =>
@@ -327,8 +338,9 @@ export const contactRoutes =
         const [c] = await tx
           .select({ id: contacts.id })
           .from(contacts)
-          .where(and(eq(contacts.id, contactId), eq(contacts.workspaceId, workspaceId)));
+          .where(and(eq(contacts.id, contactId), eq(contacts.workspaceId, workspace.id)));
         if (!c) throw notFound('Contact');
+        await mustSeeContact(tx, workspace, contactId);
         return fn(tx);
       });
 
@@ -336,7 +348,7 @@ export const contactRoutes =
       const { user, workspace } = who(req);
       const { id } = z.object({ id: z.uuid() }).parse(req.params);
       const body = patchBody.parse(req.body);
-      await withContact(workspace.id, id, async (tx) => {
+      await withContact(workspace, id, async (tx) => {
         const snapshot = await loadSnapshot(tx, id, 'manual');
         const fields = { ...snapshot.fields };
         if (body.firstName !== undefined) fields.first_name = body.firstName;
@@ -359,7 +371,7 @@ export const contactRoutes =
       const { user, workspace } = who(req);
       const { id } = z.object({ id: z.uuid() }).parse(req.params);
       const { tag } = z.object({ tag: tagName }).parse(req.body);
-      await withContact(workspace.id, id, async (tx) => {
+      await withContact(workspace, id, async (tx) => {
         if (await addTag(tx, workspace.id, id, tag))
           await recordEvent(tx, workspace.id, id, 'tag_added', { tag, by: user.id });
       });
@@ -369,7 +381,7 @@ export const contactRoutes =
     app.delete('/contacts/:id/tags/:tag', async (req) => {
       const { user, workspace } = who(req);
       const { id, tag } = z.object({ id: z.uuid(), tag: tagName }).parse(req.params);
-      await withContact(workspace.id, id, async (tx) => {
+      await withContact(workspace, id, async (tx) => {
         if (await removeTag(tx, workspace.id, id, tag))
           await recordEvent(tx, workspace.id, id, 'tag_removed', { tag, by: user.id });
       });
@@ -382,7 +394,7 @@ export const contactRoutes =
       const { channel, granted } = z
         .object({ channel: z.enum(['email', 'sms']), granted: z.boolean() })
         .parse(req.body);
-      await withContact(workspace.id, id, async (tx) => {
+      await withContact(workspace, id, async (tx) => {
         await tx.insert(consents).values({
           workspaceId: workspace.id,
           contactId: id,
@@ -403,7 +415,7 @@ export const contactRoutes =
     app.post('/contacts/:id/pause-automation', async (req) => {
       const { user, workspace } = who(req);
       const { id } = z.object({ id: z.uuid() }).parse(req.params);
-      await withContact(workspace.id, id, async (tx) => {
+      await withContact(workspace, id, async (tx) => {
         const now = new Date();
         await tx
           .update(contacts)
@@ -422,7 +434,7 @@ export const contactRoutes =
     app.post('/contacts/:id/resume-automation', async (req) => {
       const { user, workspace } = who(req);
       const { id } = z.object({ id: z.uuid() }).parse(req.params);
-      await withContact(workspace.id, id, async (tx) => {
+      await withContact(workspace, id, async (tx) => {
         await tx
           .update(contacts)
           .set({ automationPausedAt: null, automationResumeAt: null })
@@ -436,7 +448,7 @@ export const contactRoutes =
     app.delete('/contacts/:id', async (req, reply) => {
       const { workspace } = who(req);
       const { id } = z.object({ id: z.uuid() }).parse(req.params);
-      await withContact(workspace.id, id, (tx) => tx.delete(contacts).where(eq(contacts.id, id)));
+      await withContact(workspace, id, (tx) => tx.delete(contacts).where(eq(contacts.id, id)));
       return reply.code(204).send();
     });
   };
